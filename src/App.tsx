@@ -3,34 +3,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
-
-import React, { useEffect, useState, createContext, useContext, ReactNode } from 'react';
+import React, { createContext, useContext, useEffect, useState, ReactNode } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Link, useLocation } from 'react-router-dom';
-import { onAuthStateChanged, User } from 'firebase/auth';
-import { doc, getDoc, onSnapshot } from 'firebase/firestore';
+import { onAuthStateChanged, User, signOut } from 'firebase/auth';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from './lib/firebase';
 import { UserProfile, AppConfig } from './types';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
-  LayoutDashboard, 
-  Wallet, 
-  Users, 
-  HelpCircle, 
+  LayoutGrid, 
+  CandlestickChart, 
+  WalletCards, 
+  Network, 
+  SlidersHorizontal, 
   LogOut, 
-  User as UserIcon,
-  PiggyBank,
-  ShieldCheck,
+  CircleUserRound,
   Menu,
   X,
-  TrendingUp,
-  MessageSquare
+  ShieldAlert
 } from 'lucide-react';
 import { cn } from './lib/utils';
-import { signOut } from 'firebase/auth';
 
 // Pages
 import LoginPage from './pages/LoginPage';
@@ -39,12 +31,12 @@ import DashboardPage from './pages/Dashboard';
 import EarnPage from './pages/Earn';
 import AssetsPage from './pages/Assets';
 import TeamPage from './pages/Team';
-import SupportPage from './pages/Support';
 import AdminPage from './pages/Admin';
 import ProfilePage from './pages/Profile';
 import EarningsHistoryPage from './pages/EarningsHistory';
 import AnnouncementPopup from './components/AnnouncementPopup';
 import MaintenancePage from './pages/Maintenance';
+import BrandLogo from './components/BrandLogo';
 
 // Context
 const AuthContext = createContext<{
@@ -62,147 +54,169 @@ function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
 
   const mainNavItems = [
-    { name: 'Dashboard', path: '/', icon: LayoutDashboard },
-    { name: 'Earn', path: '/earn', icon: PiggyBank },
-    { name: 'Assets', path: '/assets', icon: Wallet },
-    { name: 'Team', path: '/team', icon: Users },
-    { name: 'Profile', path: '/profile', icon: UserIcon },
+    { name: 'Dashboard', path: '/', icon: LayoutGrid },
+    { name: 'Earn', path: '/earn', icon: CandlestickChart },
+    { name: 'Assets', path: '/assets', icon: WalletCards },
+    { name: 'Team', path: '/team', icon: Network },
+    { name: 'Profile', path: '/profile', icon: CircleUserRound },
   ];
 
-  const supportItem = { name: 'Support', path: '/support', icon: MessageSquare };
-
-  const sidebarNavItems = [...mainNavItems, supportItem];
+  const sidebarNavItems = [...mainNavItems];
   if (profile?.isAdmin) {
-    sidebarNavItems.push({ name: 'Admin', path: '/admin', icon: ShieldCheck });
+    sidebarNavItems.push({ name: 'Admin', path: '/admin', icon: SlidersHorizontal });
   }
 
-  // Items to show in the hamburger menu on mobile
-  const mobileMenuNavItems = [supportItem];
+  // Items to show in the hamburger menu on mobile (Admin only when applicable)
+  const mobileMenuNavItems: { name: string; path: string; icon: typeof SlidersHorizontal }[] = [];
   if (profile?.isAdmin) {
-    mobileMenuNavItems.push({ name: 'Admin', path: '/admin', icon: ShieldCheck });
+    mobileMenuNavItems.push({ name: 'Admin', path: '/admin', icon: SlidersHorizontal });
   }
 
   return (
-    <div className="min-h-screen bg-brand-bg flex flex-col md:flex-row pb-20 md:pb-0">
+    <div className="min-h-screen bg-brand-bg flex flex-col md:flex-row pb-16 md:pb-0">
       <AnnouncementPopup />
+
       {/* Mobile Header */}
-      <div className="md:hidden flex items-center justify-between p-4 bg-white border-b sticky top-0 z-50">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 bg-brand-blue rounded-lg flex items-center justify-center text-brand-gold">
-            <TrendingUp size={20} strokeWidth={3} />
-          </div>
-          <span className="font-display font-bold text-xl tracking-tight text-brand-blue">Prime<span className="text-brand-gold">Profit</span></span>
-        </div>
-        <button onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} className="p-1">
-          {isMobileMenuOpen ? <X size={24} /> : <Menu size={24} />}
+      <header className="md:hidden flex items-center justify-between px-4 h-14 bg-white/95 backdrop-blur-md border-b border-[#E5E7F0] sticky top-0 z-50">
+        <Link to="/" className="whitespace-nowrap shrink-0">
+          <BrandLogo variant="dark" size="sm" />
+        </Link>
+        <button
+          onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+          aria-label="Toggle Menu"
+          className="w-10 h-10 flex items-center justify-center rounded-xl text-[#0B1026] hover:bg-[#F3EEFF] hover:text-[#6D28D9] transition-colors"
+        >
+          {isMobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
         </button>
-      </div>
+      </header>
 
       {/* Bottom Nav (Mobile Only) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-slate-100 px-6 py-3 flex items-center justify-between z-40 pb-safe">
-        {mainNavItems.map((item) => (
-          <Link
-            key={item.path}
-            to={item.path}
-            className={cn(
-              "flex flex-col items-center gap-1 transition-all duration-200",
-              location.pathname === item.path ? "text-brand-blue" : "text-slate-400"
-            )}
-          >
-            <item.icon size={20} className={cn(location.pathname === item.path && "scale-110")} />
-            <span className="text-[10px] font-bold tracking-tight">{item.name}</span>
-            {location.pathname === item.path && (
-              <motion.div layoutId="bottomNavDot" className="w-1 h-1 bg-brand-blue rounded-full absolute -top-1" />
-            )}
-          </Link>
-        ))}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-[#E5E7F0] px-2 pt-1.5 pb-safe flex items-center justify-around z-40">
+        {mainNavItems.map((item) => {
+          const isActive = location.pathname === item.path;
+          return (
+            <Link
+              key={item.path}
+              to={item.path}
+              className={cn(
+                "relative flex flex-col items-center justify-center gap-0.5 min-w-[56px] min-h-[44px] px-2 py-1 rounded-xl transition-colors duration-150",
+                isActive ? "text-[#6D28D9]" : "text-slate-500 hover:text-[#0B1026]"
+              )}
+            >
+              <item.icon size={19} strokeWidth={isActive ? 2.3 : 1.85} />
+              <span className={cn("text-[10px] tracking-tight whitespace-nowrap", isActive ? "font-bold" : "font-medium")}>
+                {item.name}
+              </span>
+              {isActive && (
+                <span className="absolute top-0 left-1/2 -translate-x-1/2 w-7 h-0.5 bg-gradient-to-r from-[#6D28D9] to-[#14B8A6] rounded-full" />
+              )}
+            </Link>
+          );
+        })}
       </nav>
 
+      {/* Mobile Drawer Backdrop */}
+      {isMobileMenuOpen && (
+        <div
+          onClick={() => setIsMobileMenuOpen(false)}
+          className="md:hidden fixed inset-0 bg-[#0B1026]/50 backdrop-blur-[2px] z-30"
+        />
+      )}
+
       {/* Sidebar */}
-      <aside className={cn(
-        "fixed inset-0 z-40 bg-brand-blue w-64 transform transition-transform duration-300 ease-in-out md:relative md:translate-x-0 pt-16 md:pt-0",
-        isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"
-      )}>
-        <div className="h-full flex flex-col p-6">
-          <div className="hidden md:flex items-center gap-3 mb-10 px-2">
-            <div className="w-10 h-10 bg-brand-gold rounded-xl flex items-center justify-center text-brand-blue shadow-lg shadow-brand-gold/20">
-              <TrendingUp size={24} strokeWidth={3} />
-            </div>
-            <span className="font-display font-bold text-2xl tracking-tight text-white">Prime<span className="text-brand-gold">Profit</span></span>
+      <aside
+        className={cn(
+          "fixed inset-y-0 left-0 z-40 bg-gradient-to-b from-[#0B1026] via-[#121638] to-[#1C1445] w-64 transform transition-transform duration-200 ease-out md:relative md:translate-x-0 pt-14 md:pt-0 shrink-0 border-r border-white/10",
+          isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"
+        )}
+      >
+        <div className="h-full flex flex-col px-4 py-6">
+          <div className="hidden md:flex items-center mb-8 px-2">
+            <Link to="/">
+              <BrandLogo variant="light" size="md" />
+            </Link>
           </div>
 
-          <nav className="flex-1 space-y-1">
-            {/* On mobile, only show Support and Admin in this menu */}
-            <div className="md:hidden">
-              {mobileMenuNavItems.map((item) => (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  onClick={() => setIsMobileMenuOpen(false)}
-                  className={cn(
-                    "flex items-center gap-3 px-4 py-3.5 rounded-xl transition-all duration-200 font-bold text-sm",
-                    location.pathname === item.path 
-                      ? "bg-brand-gold text-brand-blue shadow-lg shadow-brand-gold/10" 
-                      : "text-slate-400 hover:text-white hover:bg-white/5"
-                  )}
-                >
-                  <item.icon size={18} />
-                  {item.name}
-                </Link>
-              ))}
+          <nav className="flex-1 space-y-1.5">
+            {/* On mobile, only show Admin in hamburger menu when applicable */}
+            <div className="md:hidden space-y-1.5">
+              {mobileMenuNavItems.map((item) => {
+                const isActive = location.pathname === item.path;
+                return (
+                  <Link
+                    key={item.path}
+                    to={item.path}
+                    onClick={() => setIsMobileMenuOpen(false)}
+                    className={cn(
+                      "flex items-center gap-3 px-3.5 py-3 rounded-xl transition-all duration-150 font-semibold text-sm whitespace-nowrap",
+                      isActive
+                        ? "bg-gradient-to-r from-[#6D28D9] to-[#0D9488] text-white shadow-sm"
+                        : "text-slate-300 hover:text-white hover:bg-white/10"
+                    )}
+                  >
+                    <item.icon size={18} strokeWidth={1.9} />
+                    <span>{item.name}</span>
+                  </Link>
+                );
+              })}
             </div>
 
-            {/* On desktop, show all items */}
-            <div className="hidden md:block space-y-1">
-              {sidebarNavItems.map((item) => (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  className={cn(
-                    "flex items-center gap-3 px-4 py-3.5 rounded-xl transition-all duration-200 font-bold text-sm",
-                    location.pathname === item.path 
-                      ? "bg-brand-gold text-brand-blue shadow-lg shadow-brand-gold/10" 
-                      : "text-slate-400 hover:text-white hover:bg-white/5"
-                  )}
-                >
-                  <item.icon size={18} />
-                  {item.name}
-                </Link>
-              ))}
+            {/* On desktop, show all navigation items */}
+            <div className="hidden md:block space-y-1.5">
+              {sidebarNavItems.map((item) => {
+                const isActive = location.pathname === item.path;
+                return (
+                  <Link
+                    key={item.path}
+                    to={item.path}
+                    className={cn(
+                      "flex items-center gap-3 px-3.5 py-2.5 rounded-xl transition-all duration-150 font-semibold text-sm whitespace-nowrap",
+                      isActive
+                        ? "bg-gradient-to-r from-[#6D28D9] to-[#0D9488] text-white shadow-sm"
+                        : "text-slate-300 hover:text-white hover:bg-white/10"
+                    )}
+                  >
+                    <item.icon size={18} strokeWidth={isActive ? 2.2 : 1.85} />
+                    <span>{item.name}</span>
+                  </Link>
+                );
+              })}
             </div>
           </nav>
 
-          <div className="mt-auto border-t border-white/5 pt-6">
-            <div className="flex items-center gap-3 px-2 mb-6">
-              <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-brand-gold font-bold border border-white/5">
-                {profile?.username?.charAt(0).toUpperCase() || <UserIcon size={18} />}
+          <div className="mt-auto border-t border-white/10 pt-5 space-y-3">
+            <div className="flex items-center gap-3 px-2">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#6D28D9]/40 to-[#0D9488]/40 border border-white/15 flex items-center justify-center text-[#5EEAD4] font-display font-bold shrink-0">
+                {profile?.username?.charAt(0).toUpperCase() || <CircleUserRound size={17} />}
               </div>
-              <div className="flex flex-col overflow-hidden">
-                <span className="font-bold text-white text-sm truncate">{profile?.username}</span>
-                <span className="text-slate-500 text-[10px] font-bold uppercase tracking-widest">Active Partner</span>
+              <div className="flex flex-col min-w-0">
+                <span className="font-semibold text-white text-sm truncate">{profile?.username}</span>
+                <span className="text-slate-400 text-xs truncate">
+                  {profile?.isAdmin ? 'Administrator' : 'Member'}
+                </span>
               </div>
             </div>
-            <button 
+            <button
               onClick={() => signOut(auth)}
-              className="flex items-center gap-3 px-4 py-3.5 rounded-xl text-slate-400 hover:text-red-400 hover:bg-red-400/5 transition-all duration-200 w-full font-bold text-sm"
+              className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-slate-300 hover:text-rose-300 hover:bg-rose-500/10 transition-colors duration-150 w-full font-semibold text-sm whitespace-nowrap"
             >
-              <LogOut size={18} />
-              Sign Out
+              <LogOut size={18} strokeWidth={1.9} />
+              <span>Sign Out</span>
             </button>
           </div>
         </div>
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 overflow-auto bg-brand-bg relative">
-        <div className="max-w-7xl mx-auto py-8 px-4 md:px-8">
+      <main className="flex-1 min-w-0 overflow-auto bg-brand-bg">
+        <div className="max-w-6xl mx-auto py-6 sm:py-8 px-4 sm:px-6 lg:px-8">
           <AnimatePresence mode="wait">
             <motion.div
               key={location.pathname}
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.2 }}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16, ease: 'easeOut' }}
             >
               {children}
             </motion.div>
@@ -217,12 +231,11 @@ function PrivateRoute({ children }: { children: ReactNode }) {
   const { user, profile, config, loading } = useAuth();
 
   if (loading) return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50">
-      <motion.div 
-        animate={{ rotate: 360 }}
-        transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}
-        className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full"
-      />
+    <div className="min-h-screen flex items-center justify-center bg-brand-bg">
+      <div className="flex flex-col items-center gap-3">
+        <div className="w-9 h-9 border-2 border-[#E5E7F0] border-t-[#6D28D9] rounded-full animate-spin" />
+        <span className="text-xs font-semibold text-slate-500">Loading PrimeProfit...</span>
+      </div>
     </div>
   );
 
@@ -235,14 +248,24 @@ function PrivateRoute({ children }: { children: ReactNode }) {
   }
 
   if (profile?.status === 'blocked') return (
-    <div className="min-h-screen flex flex-col items-center justify-center p-4 text-center">
-      <div className="bg-red-100 text-red-600 p-4 rounded-full mb-4">
-        <X size={48} />
+    <div className="min-h-screen flex flex-col items-center justify-center p-6 text-center bg-brand-bg">
+      <div className="bg-white border border-[#E5E7F0] rounded-3xl p-8 max-w-md w-full soft-shadow space-y-4">
+        <div className="w-12 h-12 bg-red-50 text-red-600 rounded-xl flex items-center justify-center mx-auto">
+          <ShieldAlert size={24} />
+        </div>
+        <h1 className="text-xl font-display font-bold text-[#0B1026]">Account Blocked</h1>
+        <p className="text-sm text-slate-600 leading-relaxed">
+          Your account has been restricted. Please contact an administrator for assistance.
+        </p>
+        <div className="flex flex-col gap-2 pt-2">
+          <button
+            onClick={() => auth.signOut()}
+            className="w-full py-2.5 px-4 brand-gradient-cta text-white rounded-xl text-sm font-semibold transition-all"
+          >
+            Sign Out
+          </button>
+        </div>
       </div>
-      <h1 className="text-2xl font-bold mb-2">Account Blocked</h1>
-      <p className="text-slate-500 max-w-md">Your account has been restricted. Please contact support via Telegram for more information.</p>
-      <Link to="/support" className="mt-4 text-blue-600 font-semibold hover:underline">Contact Support</Link>
-      <button onClick={() => auth.signOut()} className="mt-8 text-slate-400 hover:text-slate-600">Logout</button>
     </div>
   );
 
@@ -304,7 +327,6 @@ export default function App() {
           <Route path="/earn" element={<PrivateRoute><EarnPage /></PrivateRoute>} />
           <Route path="/assets" element={<PrivateRoute><AssetsPage /></PrivateRoute>} />
           <Route path="/team" element={<PrivateRoute><TeamPage /></PrivateRoute>} />
-          <Route path="/support" element={<PrivateRoute><SupportPage /></PrivateRoute>} />
           <Route path="/profile" element={<PrivateRoute><ProfilePage /></PrivateRoute>} />
           <Route path="/earnings-history" element={<PrivateRoute><EarningsHistoryPage /></PrivateRoute>} />
           <Route path="/admin" element={<PrivateRoute><AdminPage /></PrivateRoute>} />
@@ -314,4 +336,3 @@ export default function App() {
     </AuthContext.Provider>
   );
 }
-

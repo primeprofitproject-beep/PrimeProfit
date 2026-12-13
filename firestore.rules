@@ -50,6 +50,7 @@ service cloud.firestore {
              data.referralCode is string && data.referralCode.size() <= 20 &&
              (data.referredBy == null || (data.referredBy is string && data.referredBy.size() <= 128)) &&
              data.balance is number && data.balance >= 0 &&
+             (!('unlockedBalance' in data) || (data.unlockedBalance is number && data.unlockedBalance >= 0)) &&
              data.totalEarnings is number &&
              data.teamEarnings is number &&
              data.rewards is number &&
@@ -65,7 +66,9 @@ service cloud.firestore {
     match /users/{userId} {
       allow get, list: if true;
       allow create: if isSignedIn() && isOwner(userId) && isValidUser(incoming()) && 
-                    incoming().balance == 0 && incoming().status == 'active' &&
+                    incoming().balance == 0 &&
+                    (!('unlockedBalance' in incoming()) || incoming().unlockedBalance == 0) &&
+                    incoming().status == 'active' &&
                     incoming().totalEarnings == 0 &&
                     (incoming().isAdmin == (request.auth.token.get('email', '').lower() == 'primeprofitproject@gmail.com'));
       
@@ -79,8 +82,11 @@ service cloud.firestore {
             // Action: Reward/Adjustment (Historical Support)
             (incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalEarnings', 'todayEarnings'])) ||
             (incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'rewards', 'totalEarnings', 'todayEarnings'])) ||
-            // Action: Withdrawal Request (Balance only deduction)
-            (incoming().diff(existing()).affectedKeys().hasOnly(['balance']))
+            // Action: Withdrawal Request (Unlocked balance deduction only)
+            (incoming().diff(existing()).affectedKeys().hasOnly(['unlockedBalance']) &&
+             incoming().unlockedBalance is number &&
+             incoming().unlockedBalance >= 0 &&
+             incoming().unlockedBalance < existing().get('unlockedBalance', 0))
           )) ||
           // Action: Team Reward or Stats Update (Updater must be a referral of the target user)
           (
@@ -156,7 +162,8 @@ service cloud.firestore {
     // --- DEPOSIT RULES ---
     function isValidDeposit(data) {
       return data.userId is string && data.userId == request.auth.uid &&
-             data.amount is number && data.amount > 0 &&
+             data.amount is number && data.amount >= 15 &&
+             data.proof is string && data.proof.size() >= 1 && data.proof.size() <= 500 &&
              data.status in ['pending', 'approved', 'rejected'] &&
              data.timestamp is timestamp;
     }
@@ -186,6 +193,31 @@ service cloud.firestore {
     match /referrals/{referralId} {
       allow read: if isAdmin() || (isSignedIn() && (existing().userId == request.auth.uid || existing().referredUserId == request.auth.uid));
       allow create: if isSignedIn() && isNotBlocked();
+    }
+
+    // --- SUPPORT TICKET RULES ---
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll(['userId', 'userName', 'userEmail', 'subject', 'message', 'status', 'createdAt']) &&
+             data.keys().hasOnly(['userId', 'userName', 'userEmail', 'subject', 'message', 'status', 'createdAt', 'updatedAt']) &&
+             data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128 &&
+             data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+             data.userEmail is string && data.userEmail.size() <= 150 &&
+             data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 200 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 5000 &&
+             data.status in ['open', 'in_progress', 'resolved'] &&
+             data.createdAt is timestamp &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    match /supportTickets/{ticketId} {
+      allow get: if isAdmin() || (isSignedIn() && isValidId(ticketId) && existing().userId == request.auth.uid);
+      allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow create: if isSignedIn() && isNotBlocked() && isValidId(ticketId) && isValidSupportTicket(incoming()) && incoming().status == 'open';
+      allow update: if isAdmin() &&
+                    incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                    incoming().status in ['open', 'in_progress', 'resolved'] &&
+                    (!('updatedAt' in incoming()) || incoming().updatedAt is timestamp);
+      allow delete: if isAdmin();
     }
 
     // Default deny for everything else

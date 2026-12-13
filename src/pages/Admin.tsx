@@ -3,49 +3,52 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../App';
-import { 
-  collection, 
-  query, 
-  onSnapshot, 
-  orderBy, 
-  updateDoc, 
+import {
+  collection,
+  query,
+  onSnapshot,
+  orderBy,
+  updateDoc,
   setDoc,
-  doc, 
-  increment, 
-  getDoc,
+  doc,
+  increment,
   where,
-  getDocs,
   addDoc,
+  runTransaction,
   Timestamp
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { motion, AnimatePresence } from 'motion/react';
-import { 
-  Users, 
-  Wallet, 
-  ArrowUpCircle, 
-  ArrowDownCircle, 
-  ShieldCheck, 
-  MoreVertical,
+import {
+  Users,
+  WalletCards,
+  SlidersHorizontal,
   Check,
   X,
   UserX,
   UserCheck,
-  Edit,
-  Gift,
-  RefreshCcw,
+  Pencil,
+  Award,
   Search,
   Wrench,
-  Clock,
-  Settings,
-  AlertTriangle,
-  TrendingUp
+  Clock3,
+  Inbox,
+  Eye,
+  CheckCircle2,
+  AlertCircle,
+  Megaphone,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Lock,
+  Unlock,
+  ArrowRightLeft
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { format } from 'date-fns';
-import { UserProfile, Deposit, Withdrawal, AppConfig } from '../types';
+import { UserProfile, Deposit, Withdrawal, AppConfig, SupportTicket } from '../types';
+import BrandLogo from '../components/BrandLogo';
 
 interface Announcement {
   id: string;
@@ -55,17 +58,41 @@ interface Announcement {
   updatedAt: Timestamp;
 }
 
-type AdminTab = 'users' | 'deposits' | 'withdrawals' | 'announcements' | 'maintenance';
+type AdminTab = 'users' | 'balances' | 'deposits' | 'withdrawals' | 'support' | 'announcements' | 'maintenance';
+type TicketFilter = 'all' | 'open' | 'in_progress' | 'resolved';
 
 export default function AdminPage() {
   const { profile } = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>('users');
   const [users, setUsers] = useState<UserProfile[]>([]);
+  const [referralUplinerMap, setReferralUplinerMap] = useState<Record<string, string>>({});
   const [deposits, setDeposits] = useState<Deposit[]>([]);
   const [withdrawals, setWithdrawals] = useState<Withdrawal[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
+
   const [searchTerm, setSearchTerm] = useState('');
+  const [ticketSearch, setTicketSearch] = useState('');
+  const [ticketFilter, setTicketFilter] = useState<TicketFilter>('all');
+  const [selectedTicket, setSelectedTicket] = useState<SupportTicket | null>(null);
+  const [ticketStatusLoading, setTicketStatusLoading] = useState(false);
+
   const [loading, setLoading] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // User reward inline editing
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [editingValue, setEditingValue] = useState('');
+  const [editType, setEditType] = useState<'reward' | null>(null);
+
+  // Dedicated Balance Management workspace state
+  const [selectedBalanceUserId, setSelectedBalanceUserId] = useState<string>('');
+  const [balanceUserSearch, setBalanceUserSearch] = useState('');
+  const [unlockAmount, setUnlockAmount] = useState('');
+  const [rewardGrantAmount, setRewardGrantAmount] = useState('');
+  const [adjustTarget, setAdjustTarget] = useState<'locked' | 'unlocked'>('locked');
+  const [adjustAmount, setAdjustAmount] = useState('');
+  const [balanceActionLoading, setBalanceActionLoading] = useState(false);
 
   // Global Config / Maintenance Mode Form states
   const [globalConfig, setGlobalConfig] = useState<AppConfig | null>(null);
@@ -77,7 +104,18 @@ export default function AdminPage() {
   const [hoursHelper, setHoursHelper] = useState('');
   const [saveLoading, setSaveLoading] = useState(false);
 
-  // Sync form states with database when config is loaded
+  // Announcement state
+  const [newMsg, setNewMsg] = useState('');
+  const [isEditingAnn, setIsEditingAnn] = useState<string | null>(null);
+  const [editAnnText, setEditAnnText] = useState('');
+
+  const showNotice = (type: 'success' | 'error', text: string) => {
+    setFeedback({ type, text });
+    setTimeout(() => {
+      setFeedback((curr) => (curr?.text === text ? null : curr));
+    }, 4500);
+  };
+
   useEffect(() => {
     if (globalConfig) {
       setMaintenanceMode(globalConfig.maintenanceMode || false);
@@ -87,32 +125,41 @@ export default function AdminPage() {
     }
   }, [globalConfig]);
 
-  // Announcement state
-  const [newMsg, setNewMsg] = useState('');
-  const [isEditingAnn, setIsEditingAnn] = useState<string | null>(null);
-
   useEffect(() => {
     if (!profile?.isAdmin) return;
 
-    // Listen to global config
     const unsubConfig = onSnapshot(doc(db, 'config', 'global'), (snap) => {
       if (snap.exists()) {
         setGlobalConfig(snap.data() as AppConfig);
       }
     }, (err) => {
       console.error("Admin unsubConfig error:", err);
-      // Fallback or silent exit if not setup yet
     });
 
-    // Listen to users
     const unsubUsers = onSnapshot(query(collection(db, 'users'), orderBy('createdAt', 'desc')), (snap) => {
-      setUsers(snap.docs.map(d => ({ ...d.data() } as UserProfile)));
+      setUsers(snap.docs.map(d => ({ ...d.data(), uid: d.id } as UserProfile)));
     }, (err) => {
       console.error("Admin unsubUsers error:", err);
       handleFirestoreError(err, OperationType.GET, 'users');
     });
 
-    // Listen to deposits
+    const unsubReferrals = onSnapshot(
+      query(collection(db, 'referrals'), where('level', '==', 'A')),
+      (snap) => {
+        const map: Record<string, string> = {};
+        snap.docs.forEach((d) => {
+          const data = d.data() as { userId?: string; referredUserId?: string };
+          if (data.referredUserId && data.userId) {
+            map[data.referredUserId] = data.userId;
+          }
+        });
+        setReferralUplinerMap(map);
+      },
+      (err) => {
+        console.error("Admin unsubReferrals error:", err);
+      }
+    );
+
     const unsubDeposits = onSnapshot(query(collection(db, 'deposits'), orderBy('timestamp', 'desc')), (snap) => {
       setDeposits(snap.docs.map(d => ({ id: d.id, ...d.data() } as Deposit)));
     }, (err) => {
@@ -120,7 +167,6 @@ export default function AdminPage() {
       handleFirestoreError(err, OperationType.GET, 'deposits');
     });
 
-    // Listen to withdrawals
     const unsubWithdrawals = onSnapshot(query(collection(db, 'withdrawals'), orderBy('timestamp', 'desc')), (snap) => {
       setWithdrawals(snap.docs.map(d => ({ id: d.id, ...d.data() } as Withdrawal)));
     }, (err) => {
@@ -128,7 +174,6 @@ export default function AdminPage() {
       handleFirestoreError(err, OperationType.GET, 'withdrawals');
     });
 
-    // Listen to announcements
     const unsubAnnouncements = onSnapshot(query(collection(db, 'announcements'), orderBy('createdAt', 'desc')), (snap) => {
       setAnnouncements(snap.docs.map(d => ({ id: d.id, ...d.data() } as Announcement)));
     }, (err) => {
@@ -136,32 +181,99 @@ export default function AdminPage() {
       handleFirestoreError(err, OperationType.GET, 'announcements');
     });
 
+    const unsubTickets = onSnapshot(query(collection(db, 'supportTickets'), orderBy('createdAt', 'desc')), (snap) => {
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as SupportTicket));
+      setSupportTickets(list);
+      setSelectedTicket((prev) => (prev ? list.find((t) => t.id === prev.id) || null : null));
+    }, (err) => {
+      console.error("Admin unsubTickets error:", err);
+      handleFirestoreError(err, OperationType.LIST, 'supportTickets');
+    });
+
     return () => {
       unsubConfig();
       unsubUsers();
+      unsubReferrals();
       unsubDeposits();
       unsubWithdrawals();
       unsubAnnouncements();
+      unsubTickets();
     };
   }, [profile]);
 
-  if (!profile?.isAdmin) return <div className="text-center p-20">Access Denied</div>;
+  const openTicketCount = useMemo(
+    () => supportTickets.filter((t) => t.status === 'open').length,
+    [supportTickets]
+  );
 
-  const [editingUserId, setEditingUserId] = useState<string | null>(null);
-  const [editingValue, setEditingValue] = useState('');
-  const [editType, setEditType] = useState<'balance' | 'reward' | null>(null);
+  const filteredUsers = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter(u =>
+      (u.username || '').toLowerCase().includes(q) ||
+      (u.email || '').toLowerCase().includes(q) ||
+      (u.uid || '').toLowerCase().includes(q) ||
+      (u.referredBy || '').toLowerCase().includes(q)
+    );
+  }, [users, searchTerm]);
+
+  const balanceDirectoryUsers = useMemo(() => {
+    const q = balanceUserSearch.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter(u =>
+      (u.username || '').toLowerCase().includes(q) ||
+      (u.email || '').toLowerCase().includes(q) ||
+      (u.uid || '').toLowerCase().includes(q)
+    );
+  }, [users, balanceUserSearch]);
+
+  const selectedBalanceUser = useMemo(
+    () => users.find((u) => u.uid === selectedBalanceUserId) || null,
+    [users, selectedBalanceUserId]
+  );
+
+  const filteredTickets = useMemo(() => {
+    const q = ticketSearch.trim().toLowerCase();
+    return supportTickets.filter((t) => {
+      if (ticketFilter !== 'all' && t.status !== ticketFilter) return false;
+      if (!q) return true;
+      return (
+        (t.subject || '').toLowerCase().includes(q) ||
+        (t.message || '').toLowerCase().includes(q) ||
+        (t.userName || '').toLowerCase().includes(q) ||
+        (t.userId || '').toLowerCase().includes(q) ||
+        (t.userEmail || '').toLowerCase().includes(q)
+      );
+    });
+  }, [supportTickets, ticketFilter, ticketSearch]);
+
+  if (!profile?.isAdmin) {
+    return (
+      <div className="bg-white rounded-3xl border border-[#E5E7F0] p-12 text-center">
+        <p className="font-display font-bold text-[#0B1026]">Access Denied</p>
+        <p className="text-sm text-slate-500 mt-1">Administrator privileges are required to view this page.</p>
+      </div>
+    );
+  }
+
+  const resolveUplinerId = (u: UserProfile): string | null => {
+    if (u.referredBy && u.referredBy.trim()) return u.referredBy.trim();
+    if (u.uplinePath && u.uplinePath.length > 0 && u.uplinePath[0]) return u.uplinePath[0];
+    if (referralUplinerMap[u.uid]) return referralUplinerMap[u.uid];
+    return null;
+  };
 
   const handleUpdateStatus = async (userId: string, status: 'active' | 'blocked') => {
-    // Prevent blocking admins
     const targetUser = users.find(u => u.uid === userId);
-    if (targetUser?.role === 'admin' && status === 'blocked') {
-      alert("Admin accounts cannot be blocked.");
+    if ((targetUser?.isAdmin || targetUser?.role === 'admin') && status === 'blocked') {
+      showNotice('error', 'Admin accounts cannot be blocked.');
       return;
     }
 
     setLoading(true);
     try {
       await updateDoc(doc(db, 'users', userId), { status });
+      showNotice('success', `User status updated to ${status}.`);
     } catch (err) {
       console.error(err);
       handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
@@ -170,42 +282,39 @@ export default function AdminPage() {
     }
   };
 
+  const openBalanceManager = (userId: string) => {
+    setSelectedBalanceUserId(userId);
+    setUnlockAmount('');
+    setRewardGrantAmount('');
+    setAdjustAmount('');
+    setActiveTab('balances');
+  };
+
   const handleConfirmEdit = async () => {
     if (!editingUserId || !editingValue || !editType) return;
-    const val = parseFloat(editingValue);
-    if (isNaN(val)) {
-      alert("Please enter a valid number");
+    const val = Math.round(parseFloat(editingValue) * 100) / 100;
+    if (isNaN(val) || val <= 0) {
+      showNotice('error', 'Please enter a valid reward amount greater than $0.00.');
       return;
     }
-    
+
     setLoading(true);
     try {
-      if (editType === 'balance') {
-        await updateDoc(doc(db, 'users', editingUserId), { balance: increment(val) });
-        await addDoc(collection(db, 'transactions'), {
-          userId: editingUserId,
-          amount: val,
-          type: 'admin_adjustment',
-          status: 'completed',
-          timestamp: Timestamp.now(),
-          adminId: profile?.uid
-        });
-      } else {
-        await updateDoc(doc(db, 'users', editingUserId), { 
-          rewards: increment(val),
-          balance: increment(val),
-          totalEarnings: increment(val),
-          todayEarnings: increment(val)
-        });
-        await addDoc(collection(db, 'transactions'), {
-          userId: editingUserId,
-          amount: val,
-          type: 'reward',
-          status: 'completed',
-          timestamp: Timestamp.now(),
-          adminId: profile?.uid
-        });
-      }
+      await updateDoc(doc(db, 'users', editingUserId), {
+        rewards: increment(val),
+        unlockedBalance: increment(val),
+        totalEarnings: increment(val),
+        todayEarnings: increment(val)
+      });
+      await addDoc(collection(db, 'transactions'), {
+        userId: editingUserId,
+        amount: val,
+        type: 'reward',
+        status: 'completed',
+        timestamp: Timestamp.now(),
+        adminId: profile?.uid
+      });
+      showNotice('success', `Reward of $${val.toFixed(2)} credited to Rewards and Unlocked Balance.`);
       setEditingUserId(null);
       setEditingValue('');
       setEditType(null);
@@ -214,6 +323,175 @@ export default function AdminPage() {
       handleFirestoreError(err, OperationType.UPDATE, `users/${editingUserId}`);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleUnlockUserBalance = async () => {
+    if (!selectedBalanceUser) return;
+    const raw = parseFloat(unlockAmount);
+    const amt = Math.round(raw * 100) / 100;
+
+    if (isNaN(amt) || amt <= 0) {
+      showNotice('error', 'Enter a valid amount greater than $0.00 to unlock.');
+      return;
+    }
+
+    setBalanceActionLoading(true);
+    try {
+      await runTransaction(db, async (tx) => {
+        const userRef = doc(db, 'users', selectedBalanceUser.uid);
+        const userSnap = await tx.get(userRef);
+        if (!userSnap.exists()) {
+          throw new Error('Selected user account was not found.');
+        }
+
+        const data = userSnap.data() as UserProfile;
+        const currentLocked = Number(data.balance || 0);
+        const currentUnlocked = Number(data.unlockedBalance || 0);
+
+        if (amt > currentLocked + 1e-9) {
+          throw new Error(`Cannot unlock $${amt.toFixed(2)}. User only has $${currentLocked.toFixed(2)} in Locked Balance.`);
+        }
+
+        const nextLocked = Math.max(0, Math.round((currentLocked - amt) * 100) / 100);
+        const nextUnlocked = Math.round((currentUnlocked + amt) * 100) / 100;
+
+        tx.update(userRef, {
+          balance: nextLocked,
+          unlockedBalance: nextUnlocked,
+        });
+      });
+
+      await addDoc(collection(db, 'transactions'), {
+        userId: selectedBalanceUser.uid,
+        amount: amt,
+        type: 'admin_adjustment',
+        subtype: 'balance_unlock',
+        status: 'completed',
+        timestamp: Timestamp.now(),
+        adminId: profile?.uid
+      });
+
+      showNotice(
+        'success',
+        `Unlocked $${amt.toFixed(2)} for ${selectedBalanceUser.username}. Locked Balance reduced and Unlocked Balance increased.`
+      );
+      setUnlockAmount('');
+    } catch (err: any) {
+      console.error(err);
+      showNotice('error', err?.message || 'Failed to unlock balance.');
+    } finally {
+      setBalanceActionLoading(false);
+    }
+  };
+
+  const handleGrantUserReward = async () => {
+    if (!selectedBalanceUser) return;
+    const raw = parseFloat(rewardGrantAmount);
+    const amt = Math.round(raw * 100) / 100;
+
+    if (isNaN(amt) || amt <= 0) {
+      showNotice('error', 'Enter a valid reward amount greater than $0.00.');
+      return;
+    }
+
+    setBalanceActionLoading(true);
+    try {
+      await runTransaction(db, async (tx) => {
+        const userRef = doc(db, 'users', selectedBalanceUser.uid);
+        const userSnap = await tx.get(userRef);
+        if (!userSnap.exists()) throw new Error('Selected user account was not found.');
+
+        const data = userSnap.data() as UserProfile;
+        const nextRewards = Math.round((Number(data.rewards || 0) + amt) * 100) / 100;
+        const nextUnlocked = Math.round((Number(data.unlockedBalance || 0) + amt) * 100) / 100;
+        const nextTotalEarnings = Math.round((Number(data.totalEarnings || 0) + amt) * 100) / 100;
+        const nextTodayEarnings = Math.round((Number(data.todayEarnings || 0) + amt) * 100) / 100;
+
+        tx.update(userRef, {
+          rewards: nextRewards,
+          unlockedBalance: nextUnlocked,
+          totalEarnings: nextTotalEarnings,
+          todayEarnings: nextTodayEarnings,
+        });
+      });
+
+      await addDoc(collection(db, 'transactions'), {
+        userId: selectedBalanceUser.uid,
+        amount: amt,
+        type: 'reward',
+        status: 'completed',
+        timestamp: Timestamp.now(),
+        adminId: profile?.uid
+      });
+
+      showNotice(
+        'success',
+        `Credited $${amt.toFixed(2)} reward to ${selectedBalanceUser.username}'s Rewards and Unlocked Balance.`
+      );
+      setRewardGrantAmount('');
+    } catch (err: any) {
+      console.error(err);
+      showNotice('error', err?.message || 'Failed to grant reward.');
+    } finally {
+      setBalanceActionLoading(false);
+    }
+  };
+
+  const handleAdjustUserBalance = async () => {
+    if (!selectedBalanceUser) return;
+    const raw = parseFloat(adjustAmount);
+    const amt = Math.round(raw * 100) / 100;
+
+    if (isNaN(amt) || amt === 0) {
+      showNotice('error', 'Enter a non-zero adjustment amount.');
+      return;
+    }
+
+    setBalanceActionLoading(true);
+    try {
+      await runTransaction(db, async (tx) => {
+        const userRef = doc(db, 'users', selectedBalanceUser.uid);
+        const userSnap = await tx.get(userRef);
+        if (!userSnap.exists()) throw new Error('Selected user account was not found.');
+
+        const data = userSnap.data() as UserProfile;
+        if (adjustTarget === 'locked') {
+          const nextLocked = Math.round((Number(data.balance || 0) + amt) * 100) / 100;
+          if (nextLocked < 0) {
+            throw new Error('Adjustment would make Locked Balance negative.');
+          }
+          tx.update(userRef, { balance: nextLocked });
+        } else {
+          const nextUnlocked = Math.round((Number(data.unlockedBalance || 0) + amt) * 100) / 100;
+          if (nextUnlocked < 0) {
+            throw new Error('Adjustment would make Unlocked Balance negative.');
+          }
+          tx.update(userRef, { unlockedBalance: nextUnlocked });
+        }
+      });
+
+      await addDoc(collection(db, 'transactions'), {
+        userId: selectedBalanceUser.uid,
+        amount: Math.abs(amt),
+        type: 'admin_adjustment',
+        subtype: adjustTarget === 'locked' ? 'locked_adjustment' : 'unlocked_adjustment',
+        direction: amt >= 0 ? 'credit' : 'debit',
+        status: 'completed',
+        timestamp: Timestamp.now(),
+        adminId: profile?.uid
+      });
+
+      showNotice(
+        'success',
+        `${adjustTarget === 'locked' ? 'Locked' : 'Unlocked'} Balance adjusted by ${amt >= 0 ? '+' : '-'}$${Math.abs(amt).toFixed(2)} for ${selectedBalanceUser.username}.`
+      );
+      setAdjustAmount('');
+    } catch (err: any) {
+      console.error(err);
+      showNotice('error', err?.message || 'Failed to adjust balance.');
+    } finally {
+      setBalanceActionLoading(false);
     }
   };
 
@@ -230,6 +508,7 @@ export default function AdminPage() {
         depositId: dep.id,
         timestamp: Timestamp.now()
       });
+      showNotice('success', `Deposit of $${dep.amount.toFixed(2)} approved.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `deposits/${dep.id}`);
     } finally {
@@ -241,6 +520,7 @@ export default function AdminPage() {
     setLoading(true);
     try {
       await updateDoc(doc(db, 'deposits', id), { status: 'rejected' });
+      showNotice('success', 'Deposit marked as rejected.');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `deposits/${id}`);
     } finally {
@@ -252,7 +532,6 @@ export default function AdminPage() {
     setLoading(true);
     try {
       await updateDoc(doc(db, 'withdrawals', withd.id), { status: 'approved' });
-      // Balance was already deducted at request time in Assets.tsx
       await addDoc(collection(db, 'transactions'), {
         userId: withd.userId,
         amount: -withd.amount,
@@ -261,6 +540,7 @@ export default function AdminPage() {
         withdrawalId: withd.id,
         timestamp: Timestamp.now()
       });
+      showNotice('success', `Withdrawal of $${withd.amount.toFixed(2)} approved.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `withdrawals/${withd.id}`);
     } finally {
@@ -272,8 +552,7 @@ export default function AdminPage() {
     setLoading(true);
     try {
       await updateDoc(doc(db, 'withdrawals', withd.id), { status: 'rejected' });
-      // Refund balance
-      await updateDoc(doc(db, 'users', withd.userId), { balance: increment(withd.amount) });
+      await updateDoc(doc(db, 'users', withd.userId), { unlockedBalance: increment(withd.amount) });
       await addDoc(collection(db, 'transactions'), {
         userId: withd.userId,
         amount: withd.amount,
@@ -282,10 +561,26 @@ export default function AdminPage() {
         withdrawalId: withd.id,
         timestamp: Timestamp.now()
       });
+      showNotice('success', `Withdrawal rejected and $${withd.amount.toFixed(2)} refunded to Unlocked Balance.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `withdrawals/${withd.id}`);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleUpdateTicketStatus = async (ticketId: string, newStatus: 'open' | 'in_progress' | 'resolved') => {
+    setTicketStatusLoading(true);
+    try {
+      await updateDoc(doc(db, 'supportTickets', ticketId), {
+        status: newStatus,
+        updatedAt: Timestamp.now()
+      });
+      showNotice('success', `Ticket marked as ${newStatus.replace('_', ' ')}.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `supportTickets/${ticketId}`);
+    } finally {
+      setTicketStatusLoading(false);
     }
   };
 
@@ -294,12 +589,13 @@ export default function AdminPage() {
     setLoading(true);
     try {
       await addDoc(collection(db, 'announcements'), {
-        message: newMsg,
+        message: newMsg.trim(),
         active: true,
         createdAt: Timestamp.now(),
         updatedAt: Timestamp.now()
       });
       setNewMsg('');
+      showNotice('success', 'Announcement published.');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'announcements');
     } finally {
@@ -310,7 +606,7 @@ export default function AdminPage() {
   const handleToggleAnnouncement = async (id: string, current: boolean) => {
     setLoading(true);
     try {
-      await updateDoc(doc(db, 'announcements', id), { 
+      await updateDoc(doc(db, 'announcements', id), {
         active: !current,
         updatedAt: Timestamp.now()
       });
@@ -322,13 +618,16 @@ export default function AdminPage() {
   };
 
   const handleUpdateAnnouncement = async (id: string, msg: string) => {
+    if (!msg.trim()) return;
     setLoading(true);
     try {
-      await updateDoc(doc(db, 'announcements', id), { 
-        message: msg,
+      await updateDoc(doc(db, 'announcements', id), {
+        message: msg.trim(),
         updatedAt: Timestamp.now()
       });
       setIsEditingAnn(null);
+      setEditAnnText('');
+      showNotice('success', 'Announcement updated.');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `announcements/${id}`);
     } finally {
@@ -345,7 +644,7 @@ export default function AdminPage() {
         maintenanceEndDate,
         maintenanceMessage
       }, { merge: true });
-      alert("Maintenance mode settings saved successfully!");
+      showNotice('success', 'Maintenance mode settings saved successfully.');
     } catch (err) {
       console.error(err);
       handleFirestoreError(err, OperationType.UPDATE, 'config/global');
@@ -355,243 +654,748 @@ export default function AdminPage() {
   };
 
   const handleApplyDuration = () => {
-    const days = parseInt(daysHelper) || 0;
-    const hours = parseInt(hoursHelper) || 0;
+    const days = parseInt(daysHelper, 10) || 0;
+    const hours = parseInt(hoursHelper, 10) || 0;
     if (days === 0 && hours === 0) {
-      alert("Please enter a valid number of days or hours first.");
+      showNotice('error', 'Please enter a valid number of days or hours first.');
       return;
     }
     const current = new Date();
     current.setDate(current.getDate() + days);
     current.setHours(current.getHours() + hours);
-    
-    // Format to yyyy-MM-ddThh:mm for datetime-local
+
     const year = current.getFullYear();
     const month = String(current.getMonth() + 1).padStart(2, '0');
     const date = String(current.getDate()).padStart(2, '0');
     const hour = String(current.getHours()).padStart(2, '0');
     const min = String(current.getMinutes()).padStart(2, '0');
-    
+
     setMaintenanceEndDate(`${year}-${month}-${date}T${hour}:${min}`);
     setDaysHelper('');
     setHoursHelper('');
   };
 
-  const filteredUsers = users.filter(u => 
-    u.username.toLowerCase().includes(searchTerm.toLowerCase()) || 
-    u.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    u.uid.includes(searchTerm)
-  );
+  const formatTicketTime = (ts?: Timestamp) => {
+    if (!ts?.toMillis) return '—';
+    return format(ts.toMillis(), 'MMM dd, yyyy · HH:mm');
+  };
+
+  const formatTicketStatusLabel = (status: SupportTicket['status']) => {
+    if (status === 'in_progress') return 'In Progress';
+    if (status === 'resolved') return 'Resolved';
+    return 'Open';
+  };
+
+  const tabs: { id: AdminTab; label: string; icon: typeof Users; count?: number }[] = [
+    { id: 'users', label: 'Users', icon: Users },
+    { id: 'balances', label: 'Balance Management', icon: ArrowRightLeft },
+    { id: 'deposits', label: 'Deposits', icon: ArrowDownLeft },
+    { id: 'withdrawals', label: 'Withdrawals', icon: ArrowUpRight },
+    { id: 'support', label: 'Support Inbox', icon: Inbox, count: openTicketCount },
+    { id: 'announcements', label: 'Announcements', icon: Megaphone },
+    { id: 'maintenance', label: 'Maintenance', icon: SlidersHorizontal },
+  ];
 
   return (
-    <div className="space-y-8 pb-20 font-inter">
-      <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold text-[#1A1A1A] font-poppins flex items-center gap-3">
-            <ShieldCheck className="text-[#0A1F44]" size={32} />
-            Admin Control
+    <div className="space-y-6 pb-12">
+      {/* Header */}
+      <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="text-2xl sm:text-3xl font-display font-bold text-[#0B1026] flex items-center gap-2.5">
+            <SlidersHorizontal className="text-[#6D28D9] shrink-0" size={24} />
+            <span>Admin Control</span>
           </h1>
-          <p className="text-[#6B7280] mt-1 tracking-tight">Global system management and financial orchestration.</p>
+          <p className="text-sm text-slate-500 font-medium">
+            Users, financials, support inbox, announcements, and maintenance
+          </p>
         </div>
       </header>
 
-      <div className="flex bg-white p-1.5 rounded-2xl border shadow-soft w-full sm:w-fit overflow-hidden overflow-x-auto shrink-0 gap-1">
-        {(['users', 'deposits', 'withdrawals', 'announcements', 'maintenance'] as AdminTab[]).map(tab => (
+      {/* Inline Feedback Banner */}
+      {feedback && (
+        <div
+          className={cn(
+            "p-4 rounded-2xl border text-sm font-medium flex items-center justify-between gap-3",
+            feedback.type === 'success'
+              ? "bg-[#E6FAF7] border-[#99F6E4] text-[#0F766E]"
+              : "bg-red-50 border-red-200 text-red-700"
+          )}
+        >
+          <div className="flex items-center gap-2.5">
+            {feedback.type === 'success' ? (
+              <CheckCircle2 size={18} className="shrink-0" />
+            ) : (
+              <AlertCircle size={18} className="shrink-0" />
+            )}
+            <span>{feedback.text}</span>
+          </div>
           <button
-            key={tab}
-            onClick={() => setActiveTab(tab)}
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-current opacity-60 hover:opacity-100"
+            aria-label="Dismiss notification"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
+      {/* Navigation Tabs */}
+      <nav className="flex items-center gap-1.5 bg-white p-1.5 rounded-2xl border border-[#E5E7F0] soft-shadow overflow-x-auto">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
             className={cn(
-              "flex-1 sm:flex-none px-6 py-3 rounded-xl font-bold capitalize transition-all font-poppins text-sm white-space-nowrap shrink-0",
-              activeTab === tab ? "bg-[#0A1F44] text-white shadow-lg shadow-blue-900/10" : "text-[#6B7280] hover:bg-[#F5F7FA]"
+              "inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-xs sm:text-sm transition-all whitespace-nowrap shrink-0",
+              activeTab === tab.id
+                ? "brand-gradient-cta text-white shadow-xs"
+                : "text-slate-600 hover:bg-[#F3EEFF] hover:text-[#6D28D9]"
             )}
           >
-            {tab === 'maintenance' ? 'Maintenance' : tab}
+            <tab.icon size={16} />
+            <span>{tab.label}</span>
+            {typeof tab.count === 'number' && tab.count > 0 && (
+              <span
+                className={cn(
+                  "px-1.5 py-0.5 rounded-md text-[11px] font-mono font-bold tabular-nums",
+                  activeTab === tab.id
+                    ? "bg-white/20 text-white"
+                    : "bg-[#F3EEFF] text-[#6D28D9]"
+                )}
+              >
+                {tab.count}
+              </span>
+            )}
           </button>
         ))}
-      </div>
+      </nav>
 
-      <div className="bg-white rounded-[2.5rem] border shadow-soft overflow-hidden min-h-[400px]">
+      {/* Main Content Container */}
+      <div className="bg-white rounded-3xl border border-[#E5E7F0] soft-shadow overflow-hidden min-h-[420px]">
+        {/* USERS TAB */}
         {activeTab === 'users' && (
-          <div className="flex flex-col h-full">
-            <div className="p-8 border-b flex flex-col sm:flex-row items-center justify-between gap-6 bg-[#F5F7FA]/30">
-              <h2 className="font-bold text-[#1A1A1A] font-poppins text-lg">User Registry</h2>
+          <div className="flex flex-col">
+            <div className="p-5 sm:p-6 border-b border-[#E5E7F0] flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#F8F9FC]">
+              <div>
+                <h2 className="font-display font-bold text-[#0B1026] text-lg">User Registry</h2>
+                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">{filteredUsers.length} registered accounts</p>
+              </div>
               <div className="relative w-full sm:w-80">
-                <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-[#6B7280]" size={18} />
-                <input 
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={17} />
+                <input
                   type="text"
-                  placeholder="Search by UID, Email or Username..."
+                  placeholder="Search UID, Email, Username, Upliner..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full pl-12 pr-5 py-3 bg-white border border-[#0A1F44]/5 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-[#0A1F44]/10 focus:border-[#0A1F44] transition-all font-inter"
+                  className="w-full pl-10 pr-4 py-2.5 bg-white border border-[#E2E5F0] rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#6D28D9]/15 focus:border-[#6D28D9] transition-colors"
                 />
               </div>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full">
+
+            {/* Desktop Users Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left">
                 <thead>
-                  <tr className="bg-[#F5F7FA] border-b">
-                    <th className="px-8 py-5 text-left text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">User Information</th>
-                    <th className="px-8 py-5 text-left text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Financials</th>
-                    <th className="px-8 py-5 text-left text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Status</th>
-                    <th className="px-8 py-5 text-right text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Management</th>
+                  <tr className="bg-[#F8F9FC] border-b border-[#E5E7F0] text-xs font-semibold text-slate-500">
+                    <th className="px-6 py-3.5">User Information</th>
+                    <th className="px-6 py-3.5">Financials</th>
+                    <th className="px-6 py-3.5">Status</th>
+                    <th className="px-6 py-3.5 text-right">Management</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredUsers.map((u) => (
-                    <tr key={u.uid} className="hover:bg-[#F5F7FA]/50 transition-colors group">
-                      <td className="px-8 py-6">
-                        <div className="flex flex-col gap-1">
-                          <span className="font-bold text-[#1A1A1A] font-poppins">{u.username}</span>
-                          <span className="text-[10px] text-[#6B7280] font-mono bg-[#F5F7FA] w-fit px-2 py-0.5 rounded border border-[#0A1F44]/5 uppercase tracking-tighter">ID: {u.uid}</span>
-                          <span className="text-xs text-[#6B7280] font-inter italic">{u.email}</span>
-                        </div>
-                      </td>
-                      <td className="px-8 py-6">
-                        <div className="flex flex-col">
-                          <span className="text-[10px] text-[#6B7280] font-bold uppercase tracking-widest mb-1">Balance</span>
-                          <span className="font-bold text-[#0A1F44] font-poppins text-lg">${u.balance.toFixed(2)}</span>
-                        </div>
-                      </td>
-                      <td className="px-8 py-6">
-                         <div className={cn(
-                            "inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-tight font-poppins border",
-                            u.status === 'active' ? "bg-[#00C853]/10 text-[#00C853] border-[#00C853]/20" : "bg-red-50 text-red-600 border-red-100"
-                          )}>
-                             <div className={cn("w-1.5 h-1.5 rounded-full animate-pulse", u.status === 'active' ? "bg-[#00C853]" : "bg-red-600")} />
+                  {filteredUsers.map((u) => {
+                    const uplinerId = resolveUplinerId(u);
+                    return (
+                      <tr key={u.uid} className="hover:bg-[#F8F9FC] transition-colors">
+                        <td className="px-6 py-4">
+                          <div className="flex flex-col gap-1">
+                            <span className="font-display font-bold text-[#0B1026] text-sm">{u.username}</span>
+                            <span className="text-[11px] text-slate-500 font-mono">
+                              ID: {u.uid}
+                            </span>
+                            <span className="text-xs text-slate-600">{u.email}</span>
+                            <span className="text-[11px] font-mono text-slate-500">
+                              Upliner ID:{' '}
+                              <span className={cn("font-semibold", uplinerId ? "text-[#6D28D9]" : "text-slate-400")}>
+                                {uplinerId || 'No Upliner'}
+                              </span>
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="flex flex-col gap-1">
+                            <div className="flex items-center gap-2 text-xs">
+                              <span className="text-slate-500 font-medium">Locked:</span>
+                              <span className="font-display font-bold text-[#6D28D9] tabular-nums">
+                                ${(u.balance || 0).toFixed(2)}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 text-xs">
+                              <span className="text-slate-500 font-medium">Unlocked:</span>
+                              <span className="font-display font-bold text-[#0D9488] tabular-nums">
+                                ${(u.unlockedBalance || 0).toFixed(2)}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-6 py-4">
+                          <span
+                            className={cn(
+                              "text-xs font-semibold capitalize",
+                              u.status === 'active' ? "text-[#0D9488]" : "text-red-600"
+                            )}
+                          >
                             {u.status}
-                          </div>
-                      </td>
-                      <td className="px-8 py-6 text-right">
-                        {editingUserId === u.uid ? (
-                          <div className="flex items-center justify-end gap-3 p-2 bg-[#F5F7FA] rounded-2xl border border-[#0A1F44]/5">
-                             <input 
-                               type="number"
-                               value={editingValue}
-                               onChange={(e) => setEditingValue(e.target.value)}
-                               className="w-24 px-3 py-2 text-xs border rounded-xl bg-white focus:outline-none focus:ring-1 focus:ring-[#0A1F44] font-bold text-[#0A1F44]"
-                               placeholder={editType === 'balance' ? "+ / -" : "Reward"}
-                               autoFocus
-                             />
-                             <div className="flex gap-1">
-                               <button 
-                                 onClick={handleConfirmEdit}
-                                 disabled={loading}
-                                 className="p-2 rounded-lg bg-[#00C853] text-white hover:bg-[#00A843] disabled:opacity-50 shadow-sm"
-                               >
-                                 <Check size={14} />
-                               </button>
-                               <button 
-                                 onClick={() => setEditingUserId(null)}
-                                 disabled={loading}
-                                 className="p-2 rounded-lg bg-white border text-[#6B7280] hover:bg-slate-50 disabled:opacity-50 shadow-sm"
-                               >
-                                 <X size={14} />
-                               </button>
-                             </div>
-                          </div>
-                        ) : (
-                          <div className="flex items-center justify-end gap-3">
-                            <button 
-                              disabled={loading}
-                              title={u.status === 'active' ? "Restrict User" : "Reactivate User"}
-                              onClick={() => handleUpdateStatus(u.uid, u.status === 'active' ? 'blocked' : 'active')}
-                              className={cn(
-                                "p-3 rounded-2xl transition-all border shadow-sm",
-                                u.status === 'active' ? "text-red-500 bg-white hover:bg-red-50 border-red-100" : "text-[#00C853] bg-white hover:bg-[#00C853]/10 border-[#00C853]/20",
-                                loading && "opacity-50 cursor-not-allowed"
-                              )}
-                            >
-                              {u.status === 'active' ? <UserX size={18} /> : <UserCheck size={18} />}
-                            </button>
-                            <button 
-                              disabled={loading}
-                              title="Direct Adjustment"
-                              onClick={() => {
-                                setEditingUserId(u.uid);
-                                setEditType('balance');
-                                setEditingValue('');
-                              }}
-                              className={cn(
-                                "p-3 rounded-2xl border bg-white text-[#0A1F44] hover:bg-[#0A1F44]/5 border-[#0A1F44]/10 transition-all shadow-sm",
-                                loading && "opacity-50 cursor-not-allowed"
-                              )}
-                            >
-                              <Wallet size={18} />
-                            </button>
-                            <button 
-                              disabled={loading}
-                              title="Award Reward"
-                              onClick={() => {
+                          </span>
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          {editingUserId === u.uid ? (
+                            <div className="flex items-center justify-end gap-2">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0.01"
+                                value={editingValue}
+                                onChange={(e) => setEditingValue(e.target.value)}
+                                className="w-28 px-3 py-2 text-xs border border-[#E2E5F0] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#6D28D9]/15 font-mono font-bold text-[#0B1026]"
+                                placeholder="Reward $"
+                                autoFocus
+                              />
+                              <button
+                                type="button"
+                                onClick={handleConfirmEdit}
+                                disabled={loading}
+                                className="p-2 rounded-lg bg-[#0D9488] text-white hover:bg-[#0F766E] disabled:opacity-50"
+                                title="Confirm"
+                              >
+                                <Check size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingUserId(null)}
+                                disabled={loading}
+                                className="p-2 rounded-lg bg-white border border-[#E5E7F0] text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                                title="Cancel"
+                              >
+                                <X size={15} />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={loading}
+                                title={u.status === 'active' ? 'Restrict User' : 'Reactivate User'}
+                                onClick={() => handleUpdateStatus(u.uid, u.status === 'active' ? 'blocked' : 'active')}
+                                className={cn(
+                                  "p-2.5 rounded-xl transition-colors border",
+                                  u.status === 'active'
+                                    ? "text-red-600 bg-white hover:bg-red-50 border-red-200"
+                                    : "text-[#0D9488] bg-white hover:bg-[#E6FAF7] border-[#99F6E4]",
+                                  loading && "opacity-50 cursor-not-allowed"
+                                )}
+                              >
+                                {u.status === 'active' ? <UserX size={16} /> : <UserCheck size={16} />}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={loading}
+                                title="Manage & Unlock Balance"
+                                onClick={() => openBalanceManager(u.uid)}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E5E7F0] bg-white text-[#6D28D9] hover:bg-[#F3EEFF] transition-colors text-xs font-semibold disabled:opacity-50"
+                              >
+                                <ArrowRightLeft size={14} />
+                                <span>Manage</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={loading}
+                                title="Award Reward"
+                                onClick={() => {
                                   setEditingUserId(u.uid);
                                   setEditType('reward');
                                   setEditingValue('');
                                 }}
-                              className={cn(
-                                "p-3 rounded-2xl border bg-white text-[#FFD700] hover:bg-[#FFD700]/10 border-[#FFD700]/20 transition-all shadow-sm",
-                                loading && "opacity-50 cursor-not-allowed"
-                              )}
-                            >
-                              <Gift size={18} />
-                            </button>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                                className="p-2.5 rounded-xl border border-[#99F6E4] bg-white text-[#0D9488] hover:bg-[#E6FAF7] transition-colors disabled:opacity-50"
+                              >
+                                <Award size={16} />
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
+            </div>
+
+            {/* Mobile Users List */}
+            <div className="md:hidden divide-y divide-slate-100">
+              {filteredUsers.map((u) => {
+                const uplinerId = resolveUplinerId(u);
+                return (
+                  <div key={u.uid} className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-display font-bold text-[#0B1026] text-sm truncate">{u.username}</p>
+                        <p className="text-[11px] font-mono text-slate-500 break-all">ID: {u.uid}</p>
+                        <p className="text-xs text-slate-600 break-all">{u.email}</p>
+                        <p className="text-[11px] font-mono text-slate-500 break-all">
+                          Upliner ID:{' '}
+                          <span className={cn("font-semibold", uplinerId ? "text-[#6D28D9]" : "text-slate-400")}>
+                            {uplinerId || 'No Upliner'}
+                          </span>
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0 space-y-0.5">
+                        <p className="font-display font-bold text-[#6D28D9] text-sm tabular-nums">
+                          L: ${(u.balance || 0).toFixed(2)}
+                        </p>
+                        <p className="font-display font-bold text-[#0D9488] text-sm tabular-nums">
+                          U: ${(u.unlockedBalance || 0).toFixed(2)}
+                        </p>
+                        <p className={cn("text-xs font-semibold capitalize", u.status === 'active' ? "text-[#0D9488]" : "text-red-600")}>
+                          {u.status}
+                        </p>
+                      </div>
+                    </div>
+
+                    {editingUserId === u.uid ? (
+                      <div className="flex items-center gap-2 pt-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          value={editingValue}
+                          onChange={(e) => setEditingValue(e.target.value)}
+                          className="flex-1 px-3 py-2 text-xs border border-[#E2E5F0] rounded-lg bg-white font-mono font-bold text-[#0B1026]"
+                          placeholder="Reward $"
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          onClick={handleConfirmEdit}
+                          disabled={loading}
+                          className="p-2.5 rounded-lg bg-[#0D9488] text-white"
+                        >
+                          <Check size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingUserId(null)}
+                          disabled={loading}
+                          className="p-2.5 rounded-lg border border-[#E5E7F0] text-slate-600"
+                        >
+                          <X size={15} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => handleUpdateStatus(u.uid, u.status === 'active' ? 'blocked' : 'active')}
+                          className={cn(
+                            "flex-1 py-2 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5",
+                            u.status === 'active'
+                              ? "text-red-600 border-red-200 bg-white"
+                              : "text-[#0D9488] border-[#99F6E4] bg-white"
+                          )}
+                        >
+                          {u.status === 'active' ? <UserX size={14} /> : <UserCheck size={14} />}
+                          <span>{u.status === 'active' ? 'Block' : 'Activate'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => openBalanceManager(u.uid)}
+                          className="flex-1 py-2 px-3 rounded-xl border border-[#E5E7F0] bg-white text-[#6D28D9] text-xs font-semibold flex items-center justify-center gap-1.5"
+                        >
+                          <ArrowRightLeft size={14} />
+                          <span>Balances</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => {
+                            setEditingUserId(u.uid);
+                            setEditType('reward');
+                            setEditingValue('');
+                          }}
+                          className="flex-1 py-2 px-3 rounded-xl border border-[#99F6E4] bg-white text-[#0D9488] text-xs font-semibold flex items-center justify-center gap-1.5"
+                        >
+                          <Award size={14} />
+                          <span>Reward</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {filteredUsers.length === 0 && (
+              <div className="p-12 text-center text-sm text-slate-500">
+                No users match your search criteria.
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* BALANCE MANAGEMENT TAB */}
+        {activeTab === 'balances' && (
+          <div className="flex flex-col">
+            <div className="p-5 sm:p-6 border-b border-[#E5E7F0] bg-[#F8F9FC] space-y-1">
+              <h2 className="font-display font-bold text-[#0B1026] text-lg flex items-center gap-2">
+                <ArrowRightLeft size={19} className="text-[#6D28D9]" />
+                <span>Balance Management</span>
+              </h2>
+              <p className="text-xs text-slate-500">
+                Select an account to unlock Locked Balance into withdrawable Unlocked Balance, or manage balances independently.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#E5E7F0]">
+              {/* User Selector Column */}
+              <div className="lg:col-span-5 p-5 sm:p-6 space-y-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-700 block">Select User</label>
+                  <div className="relative">
+                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+                    <input
+                      type="text"
+                      value={balanceUserSearch}
+                      onChange={(e) => setBalanceUserSearch(e.target.value)}
+                      placeholder="Filter by username, email, or UID..."
+                      className="w-full pl-10 pr-4 py-2.5 bg-[#F8F9FC] border border-[#E2E5F0] rounded-xl text-sm text-slate-900 focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#6D28D9]/15 focus:border-[#6D28D9]"
+                    />
+                  </div>
+                </div>
+
+                <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-100 border border-[#E5E7F0] rounded-2xl">
+                  {balanceDirectoryUsers.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-slate-500">No matching users found.</div>
+                  ) : (
+                    balanceDirectoryUsers.map((u) => {
+                      const isSelected = u.uid === selectedBalanceUserId;
+                      return (
+                        <button
+                          key={u.uid}
+                          type="button"
+                          onClick={() => {
+                            setSelectedBalanceUserId(u.uid);
+                            setUnlockAmount('');
+                            setRewardGrantAmount('');
+                            setAdjustAmount('');
+                          }}
+                          className={cn(
+                            "w-full text-left p-3.5 transition-colors flex items-center justify-between gap-3",
+                            isSelected ? "bg-[#F3EEFF]" : "bg-white hover:bg-[#F8F9FC]"
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <p className={cn("font-display font-bold text-sm truncate", isSelected ? "text-[#6D28D9]" : "text-[#0B1026]")}>
+                              {u.username}
+                            </p>
+                            <p className="text-xs text-slate-500 truncate">{u.email}</p>
+                            <p className="text-[11px] font-mono text-slate-400 truncate">{u.uid}</p>
+                          </div>
+                          <div className="text-right shrink-0 space-y-0.5">
+                            <p className="text-xs font-mono font-bold text-[#6D28D9] tabular-nums">
+                              Locked: ${(u.balance || 0).toFixed(2)}
+                            </p>
+                            <p className="text-xs font-mono font-bold text-[#0D9488] tabular-nums">
+                              Unlocked: ${(u.unlockedBalance || 0).toFixed(2)}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Selected User Balance Operations Column */}
+              <div className="lg:col-span-7 p-5 sm:p-6">
+                {!selectedBalanceUser ? (
+                  <div className="h-full min-h-[320px] flex flex-col items-center justify-center text-center space-y-3 p-6">
+                    <div className="w-12 h-12 rounded-2xl bg-[#F3EEFF] text-[#6D28D9] flex items-center justify-center">
+                      <WalletCards size={24} />
+                    </div>
+                    <div className="space-y-1 max-w-xs">
+                      <p className="font-display font-bold text-[#0B1026] text-base">Select a User Account</p>
+                      <p className="text-xs text-slate-500 leading-relaxed">
+                        Choose any registered user on the left to view their Locked and Unlocked balances or unlock funds for withdrawal.
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-6">
+                    {/* Selected User Identity & Live Balances */}
+                    <div className="brand-gradient-surface rounded-2xl p-5 text-white space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-white/15">
+                        <div className="min-w-0">
+                          <h3 className="font-display font-bold text-lg text-white truncate">
+                            {selectedBalanceUser.username}
+                          </h3>
+                          <p className="text-xs text-slate-300 truncate">
+                            {selectedBalanceUser.email} · <span className="font-mono">{selectedBalanceUser.uid}</span>
+                          </p>
+                        </div>
+                        <span className="text-xs font-semibold text-[#5EEAD4] capitalize shrink-0">
+                          {selectedBalanceUser.status}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div>
+                          <span className="text-[11px] text-slate-300 flex items-center gap-1.5">
+                            <Lock size={12} className="text-[#C4B5FD]" />
+                            Locked Balance
+                          </span>
+                          <p className="text-2xl font-display font-bold text-white tabular-nums mt-0.5">
+                            ${(selectedBalanceUser.balance || 0).toFixed(2)}
+                          </p>
+                        </div>
+                        <div className="sm:border-l sm:border-white/15 sm:pl-4">
+                          <span className="text-[11px] text-slate-300 flex items-center gap-1.5">
+                            <Unlock size={12} className="text-[#5EEAD4]" />
+                            Unlocked Balance
+                          </span>
+                          <p className="text-2xl font-display font-bold text-[#5EEAD4] tabular-nums mt-0.5">
+                            ${(selectedBalanceUser.unlockedBalance || 0).toFixed(2)}
+                          </p>
+                        </div>
+                        <div className="sm:border-l sm:border-white/15 sm:pl-4">
+                          <span className="text-[11px] text-slate-300 flex items-center gap-1.5">
+                            <Award size={12} className="text-[#C4B5FD]" />
+                            Total Rewards
+                          </span>
+                          <p className="text-2xl font-display font-bold text-white tabular-nums mt-0.5">
+                            ${(selectedBalanceUser.rewards || 0).toFixed(2)}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Transfer: Unlock Balance (Locked -> Unlocked) */}
+                    <div className="p-5 bg-[#F8F9FC] rounded-2xl border border-[#E5E7F0] space-y-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <h4 className="font-display font-bold text-[#0B1026] text-sm">
+                            Unlock Balance (Locked → Unlocked)
+                          </h4>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            Adds the exact amount to Unlocked Balance and subtracts it from Locked Balance atomically.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {[
+                          { label: '25%', value: (selectedBalanceUser.balance || 0) * 0.25 },
+                          { label: '50%', value: (selectedBalanceUser.balance || 0) * 0.5 },
+                          { label: 'Max', value: selectedBalanceUser.balance || 0 },
+                        ].map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            disabled={(selectedBalanceUser.balance || 0) <= 0}
+                            onClick={() => setUnlockAmount((Math.floor(preset.value * 100) / 100).toFixed(2))}
+                            className="px-3 py-1.5 rounded-lg bg-white border border-[#E2E5F0] text-xs font-semibold text-[#6D28D9] hover:border-[#6D28D9] disabled:opacity-40 transition-colors"
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row gap-3">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          max={selectedBalanceUser.balance || 0}
+                          value={unlockAmount}
+                          onChange={(e) => setUnlockAmount(e.target.value)}
+                          placeholder="Amount to unlock ($)"
+                          className="flex-1 px-4 py-3 bg-white border border-[#E2E5F0] rounded-xl font-mono font-bold text-sm text-[#0B1026] focus:outline-none focus:ring-2 focus:ring-[#6D28D9]/15 focus:border-[#6D28D9]"
+                        />
+                        <button
+                          type="button"
+                          disabled={balanceActionLoading || !unlockAmount || (selectedBalanceUser.balance || 0) <= 0}
+                          onClick={handleUnlockUserBalance}
+                          className="brand-gradient-cta text-white px-6 py-3 rounded-xl font-display font-bold text-sm disabled:opacity-50 transition-all whitespace-nowrap shrink-0"
+                        >
+                          {balanceActionLoading ? 'Processing...' : 'Unlock Amount'}
+                        </button>
+                      </div>
+
+                      {parseFloat(unlockAmount) > 0 && (
+                        <div className="pt-2 border-t border-[#E5E7F0] flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <span className="text-slate-600">
+                            New Locked Balance:{' '}
+                            <strong className="font-mono text-[#6D28D9] tabular-nums">
+                              ${Math.max(0, (selectedBalanceUser.balance || 0) - parseFloat(unlockAmount)).toFixed(2)}
+                            </strong>
+                          </span>
+                          <span className="text-slate-600">
+                            New Unlocked Balance:{' '}
+                            <strong className="font-mono text-[#0D9488] tabular-nums">
+                              ${((selectedBalanceUser.unlockedBalance || 0) + parseFloat(unlockAmount)).toFixed(2)}
+                            </strong>
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Grant Reward & Independent Adjustment */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="p-4 bg-white rounded-2xl border border-[#E5E7F0] space-y-3">
+                        <div>
+                          <h4 className="font-display font-bold text-[#0B1026] text-sm">Award Reward</h4>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Credits Rewards &amp; Unlocked Balance without duplicating Locked Balance.
+                          </p>
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={rewardGrantAmount}
+                            onChange={(e) => setRewardGrantAmount(e.target.value)}
+                            placeholder="Amount ($)"
+                            className="flex-1 min-w-0 px-3 py-2.5 bg-[#F8F9FC] border border-[#E2E5F0] rounded-xl font-mono font-bold text-xs text-[#0B1026] focus:outline-none focus:bg-white focus:border-[#0D9488]"
+                          />
+                          <button
+                            type="button"
+                            disabled={balanceActionLoading || !rewardGrantAmount}
+                            onClick={handleGrantUserReward}
+                            className="px-4 py-2.5 bg-[#0D9488] hover:bg-[#0F766E] text-white rounded-xl font-semibold text-xs disabled:opacity-50 transition-colors shrink-0"
+                          >
+                            Grant
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="p-4 bg-white rounded-2xl border border-[#E5E7F0] space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="font-display font-bold text-[#0B1026] text-sm">Direct Adjustment</h4>
+                          <div className="flex bg-[#F8F9FC] p-0.5 rounded-lg border border-[#E5E7F0]">
+                            <button
+                              type="button"
+                              onClick={() => setAdjustTarget('locked')}
+                              className={cn(
+                                "px-2 py-1 rounded-md text-[11px] font-semibold transition-colors",
+                                adjustTarget === 'locked' ? "bg-[#6D28D9] text-white" : "text-slate-600"
+                              )}
+                            >
+                              Locked
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAdjustTarget('unlocked')}
+                              className={cn(
+                                "px-2 py-1 rounded-md text-[11px] font-semibold transition-colors",
+                                adjustTarget === 'unlocked' ? "bg-[#0D9488] text-white" : "text-slate-600"
+                              )}
+                            >
+                              Unlocked
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={adjustAmount}
+                            onChange={(e) => setAdjustAmount(e.target.value)}
+                            placeholder="+ / - ($)"
+                            className="flex-1 min-w-0 px-3 py-2.5 bg-[#F8F9FC] border border-[#E2E5F0] rounded-xl font-mono font-bold text-xs text-[#0B1026] focus:outline-none focus:bg-white focus:border-[#6D28D9]"
+                          />
+                          <button
+                            type="button"
+                            disabled={balanceActionLoading || !adjustAmount}
+                            onClick={handleAdjustUserBalance}
+                            className="px-4 py-2.5 bg-[#0B1026] hover:bg-[#1E293B] text-white rounded-xl font-semibold text-xs disabled:opacity-50 transition-colors shrink-0"
+                          >
+                            Apply
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
 
+        {/* DEPOSITS TAB */}
         {activeTab === 'deposits' && (
-          <div className="overflow-x-auto h-full">
-            <table className="w-full">
+          <div className="overflow-x-auto">
+            <div className="p-5 sm:p-6 border-b border-[#E5E7F0] bg-[#F8F9FC]">
+              <h2 className="font-display font-bold text-[#0B1026] text-lg">Deposit Requests</h2>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">{deposits.length} total submissions</p>
+            </div>
+            <table className="w-full text-left">
               <thead>
-                <tr className="bg-[#F5F7FA] border-b">
-                  <th className="px-8 py-5 text-left text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Account Link</th>
-                  <th className="px-8 py-5 text-left text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Volume</th>
-                  <th className="px-8 py-5 text-left text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Audit Trail</th>
-                  <th className="px-8 py-5 text-left text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Status</th>
-                  <th className="px-8 py-5 text-right text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Decision</th>
+                <tr className="bg-[#F8F9FC] border-b border-[#E5E7F0] text-xs font-semibold text-slate-500">
+                  <th className="px-6 py-3.5">Account ID</th>
+                  <th className="px-6 py-3.5">Volume</th>
+                  <th className="px-6 py-3.5">Audit Trail / TXID</th>
+                  <th className="px-6 py-3.5">Status</th>
+                  <th className="px-6 py-3.5 text-right">Decision</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {deposits.map((dep) => (
-                  <tr key={dep.id} className="hover:bg-[#F5F7FA]/50 transition-colors">
-                    <td className="px-8 py-6 font-mono text-[10px] text-[#6B7280]">
-                      <div className="bg-[#F5F7FA] px-3 py-1.5 rounded-lg border w-fit font-bold uppercase">{dep.userId}</div>
+                  <tr key={dep.id} className="hover:bg-[#F8F9FC] transition-colors">
+                    <td className="px-6 py-4 font-mono text-xs text-slate-700">{dep.userId}</td>
+                    <td className="px-6 py-4 font-display font-bold text-[#0D9488] text-base tabular-nums">
+                      ${dep.amount.toFixed(2)}
                     </td>
-                    <td className="px-8 py-6 font-bold text-[#00C853] font-poppins text-lg tracking-tight">${dep.amount.toFixed(2)}</td>
-                    <td className="px-8 py-6 text-[10px] text-[#6B7280] max-w-xs break-all font-mono">
-                      <div className="opacity-70 leading-relaxed italic">{dep.proof || 'N/A Verification Proof'}</div>
+                    <td className="px-6 py-4 text-xs text-slate-500 max-w-xs break-all font-mono">
+                      {dep.proof || 'N/A'}
                     </td>
-                    <td className="px-8 py-6">
-                      <div className={cn(
-                        "inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-tight font-poppins border",
-                        dep.status === 'pending' ? "bg-[#FFD700]/10 text-[#FFD700] border-[#FFD700]/20" :
-                        dep.status === 'approved' ? "bg-[#00C853]/10 text-[#00C853] border-[#00C853]/20" :
-                        "bg-red-50 text-red-600 border-red-100"
-                      )}>
+                    <td className="px-6 py-4">
+                      <span
+                        className={cn(
+                          "text-xs font-semibold capitalize",
+                          dep.status === 'pending'
+                            ? "text-[#6D28D9]"
+                            : dep.status === 'approved'
+                            ? "text-[#0D9488]"
+                            : "text-red-600"
+                        )}
+                      >
                         {dep.status}
-                      </div>
+                      </span>
                     </td>
-                    <td className="px-8 py-6 text-right">
+                    <td className="px-6 py-4 text-right">
                       {dep.status === 'pending' && (
-                        <div className="flex items-center justify-end gap-3">
-                          <button 
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
                             disabled={loading}
                             onClick={() => handleApproveDeposit(dep)}
-                            className="p-3 rounded-2xl bg-[#00C853] text-white hover:bg-[#00A843] shadow-lg shadow-green-900/10 disabled:opacity-50 transition-transform active:scale-95"
+                            className="p-2.5 rounded-xl bg-[#0D9488] text-white hover:bg-[#0F766E] disabled:opacity-50 transition-colors"
+                            title="Approve Deposit"
                           >
-                            <Check size={20} />
+                            <Check size={16} />
                           </button>
-                          <button 
+                          <button
+                            type="button"
                             disabled={loading}
                             onClick={() => handleRejectDeposit(dep.id)}
-                            className="p-3 rounded-2xl bg-white border border-red-100 text-red-600 hover:bg-red-50 shadow-sm disabled:opacity-50 transition-transform active:scale-95"
+                            className="p-2.5 rounded-xl bg-white border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50 transition-colors"
+                            title="Reject Deposit"
                           >
-                            <X size={20} />
+                            <X size={16} />
                           </button>
                         </div>
                       )}
@@ -600,57 +1404,80 @@ export default function AdminPage() {
                 ))}
               </tbody>
             </table>
+            {deposits.length === 0 && (
+              <div className="p-12 text-center text-sm text-slate-500">No deposit requests found.</div>
+            )}
           </div>
         )}
 
+        {/* WITHDRAWALS TAB */}
         {activeTab === 'withdrawals' && (
-          <div className="overflow-x-auto h-full">
-            <table className="w-full">
+          <div className="overflow-x-auto">
+            <div className="p-5 sm:p-6 border-b border-[#E5E7F0] bg-[#F8F9FC]">
+              <h2 className="font-display font-bold text-[#0B1026] text-lg">Withdrawal Requests</h2>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">{withdrawals.length} total requests</p>
+            </div>
+            <table className="w-full text-left">
               <thead>
-                <tr className="bg-[#F5F7FA] border-b">
-                  <th className="px-8 py-5 text-left text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Account Link</th>
-                  <th className="px-8 py-5 text-left text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Volume</th>
-                  <th className="px-8 py-5 text-left text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Wallet Address</th>
-                  <th className="px-8 py-5 text-left text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Status</th>
-                  <th className="px-8 py-5 text-right text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Decision</th>
+                <tr className="bg-[#F8F9FC] border-b border-[#E5E7F0] text-xs font-semibold text-slate-500">
+                  <th className="px-6 py-3.5">Account ID</th>
+                  <th className="px-6 py-3.5">Volume</th>
+                  <th className="px-6 py-3.5">Wallet Address</th>
+                  <th className="px-6 py-3.5">Status</th>
+                  <th className="px-6 py-3.5 text-right">Decision</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {withdrawals.map((withd) => (
-                  <tr key={withd.id} className="hover:bg-[#F5F7FA]/50 transition-colors">
-                    <td className="px-8 py-6 font-mono text-[10px] text-[#6B7280]">
-                       <div className="bg-[#F5F7FA] px-3 py-1.5 rounded-lg border w-fit font-bold uppercase">{withd.userId}</div>
+                  <tr key={withd.id} className="hover:bg-[#F8F9FC] transition-colors">
+                    <td className="px-6 py-4 font-mono text-xs text-slate-700">{withd.userId}</td>
+                    <td className="px-6 py-4">
+                      <span className="font-display font-bold text-[#6D28D9] text-base tabular-nums block">
+                        ${withd.amount.toFixed(2)}
+                      </span>
+                      {typeof withd.fee === 'number' && (
+                        <span className="text-[11px] font-mono text-slate-500 tabular-nums block">
+                          Fee ${withd.fee.toFixed(2)} · Net ${(withd.netAmount ?? Math.max(0, withd.amount - withd.fee)).toFixed(2)}
+                        </span>
+                      )}
                     </td>
-                    <td className="px-8 py-6 font-bold text-[#FFD700] font-poppins text-lg tracking-tight">${withd.amount.toFixed(2)}</td>
-                    <td className="px-8 py-6 text-[10px] text-[#6B7280] font-mono break-all max-w-[200px]">
-                      {withd.walletAddress || "N/A"}
+                    <td className="px-6 py-4 text-xs text-slate-600 font-mono break-all max-w-[220px]">
+                      {withd.walletAddress || 'N/A'}
                     </td>
-                    <td className="px-8 py-6">
-                      <div className={cn(
-                        "inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-tight font-poppins border",
-                        withd.status === 'pending' ? "bg-[#FFD700]/10 text-[#FFD700] border-[#FFD700]/20" :
-                        withd.status === 'approved' ? "bg-[#00C853]/10 text-[#00C853] border-[#00C853]/20" :
-                        "bg-red-50 text-red-600 border-red-100"
-                      )}>
+                    <td className="px-6 py-4">
+                      <span
+                        className={cn(
+                          "text-xs font-semibold capitalize",
+                          withd.status === 'pending'
+                            ? "text-[#6D28D9]"
+                            : withd.status === 'approved'
+                            ? "text-[#0D9488]"
+                            : "text-red-600"
+                        )}
+                      >
                         {withd.status}
-                      </div>
+                      </span>
                     </td>
-                    <td className="px-8 py-6 text-right">
+                    <td className="px-6 py-4 text-right">
                       {withd.status === 'pending' && (
-                        <div className="flex items-center justify-end gap-3">
-                          <button 
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
                             disabled={loading}
                             onClick={() => handleApproveWithdraw(withd)}
-                            className="p-3 rounded-2xl bg-[#00C853] text-white hover:bg-[#00A843] shadow-lg shadow-green-900/10 disabled:opacity-50 transition-transform active:scale-95"
+                            className="p-2.5 rounded-xl bg-[#0D9488] text-white hover:bg-[#0F766E] disabled:opacity-50 transition-colors"
+                            title="Approve Withdrawal"
                           >
-                            <Check size={20} />
+                            <Check size={16} />
                           </button>
-                          <button 
+                          <button
+                            type="button"
                             disabled={loading}
                             onClick={() => handleRejectWithdraw(withd)}
-                            className="p-3 rounded-2xl bg-white border border-red-100 text-red-600 hover:bg-red-50 shadow-sm disabled:opacity-50 transition-transform active:scale-95"
+                            className="p-2.5 rounded-xl bg-white border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50 transition-colors"
+                            title="Reject & Refund"
                           >
-                            <X size={20} />
+                            <X size={16} />
                           </button>
                         </div>
                       )}
@@ -659,83 +1486,263 @@ export default function AdminPage() {
                 ))}
               </tbody>
             </table>
+            {withdrawals.length === 0 && (
+              <div className="p-12 text-center text-sm text-slate-500">No withdrawal requests found.</div>
+            )}
           </div>
         )}
 
-        {activeTab === 'announcements' && (
-          <div className="p-8 space-y-8">
-            <div className="bg-[#F5F7FA]/30 p-6 rounded-3xl border border-[#0A1F44]/5">
-              <h2 className="font-bold text-[#1A1A1A] font-poppins text-lg mb-4">Create Announcement</h2>
-              <div className="space-y-4">
-                <textarea
-                  value={newMsg}
-                  onChange={(e) => setNewMsg(e.target.value)}
-                  placeholder="Enter announcement message..."
-                  className="w-full p-4 bg-white border border-[#0A1F44]/10 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-[#0A1F44]/10 focus:border-[#0A1F44] transition-all font-inter min-h-[120px]"
-                />
-                <button
-                  onClick={handleCreateAnnouncement}
-                  disabled={loading || !newMsg.trim()}
-                  className="bg-[#0A1F44] text-white px-8 py-3 rounded-xl font-bold hover:bg-[#142B5F] transition-all disabled:opacity-50"
-                >
-                  Post Announcement
-                </button>
+        {/* SUPPORT INBOX TAB */}
+        {activeTab === 'support' && (
+          <div className="flex flex-col">
+            <div className="p-5 sm:p-6 border-b border-[#E5E7F0] bg-[#F8F9FC] space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display font-bold text-[#0B1026] text-lg">Support Inbox</h2>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    {supportTickets.length} total tickets · {openTicketCount} open
+                  </p>
+                </div>
+
+                <div className="relative w-full sm:w-80">
+                  <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={17} />
+                  <input
+                    type="text"
+                    placeholder="Search subject, user, or ID..."
+                    value={ticketSearch}
+                    onChange={(e) => setTicketSearch(e.target.value)}
+                    className="w-full pl-10 pr-4 py-2.5 bg-white border border-[#E2E5F0] rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#6D28D9]/15 focus:border-[#6D28D9] transition-colors"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto">
+                {[
+                  { id: 'all', label: 'All' },
+                  { id: 'open', label: 'Open' },
+                  { id: 'in_progress', label: 'In Progress' },
+                  { id: 'resolved', label: 'Resolved' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setTicketFilter(f.id as TicketFilter)}
+                    className={cn(
+                      "px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0",
+                      ticketFilter === f.id
+                        ? "brand-gradient-cta text-white"
+                        : "bg-white border border-[#E5E7F0] text-slate-600 hover:bg-[#F3EEFF] hover:text-[#6D28D9]"
+                    )}
+                  >
+                    {f.label}
+                  </button>
+                ))}
               </div>
             </div>
 
+            {filteredTickets.length === 0 ? (
+              <div className="p-12 text-center space-y-2">
+                <Inbox size={32} className="text-slate-300 mx-auto" />
+                <p className="text-sm font-semibold text-slate-600">No support tickets found</p>
+                <p className="text-xs text-slate-400">User inquiries and complaints will appear here once submitted.</p>
+              </div>
+            ) : (
+              <>
+                {/* Desktop Support Table */}
+                <div className="hidden lg:block overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead>
+                      <tr className="bg-[#F8F9FC] border-b border-[#E5E7F0] text-xs font-semibold text-slate-500">
+                        <th className="px-6 py-3.5">User</th>
+                        <th className="px-6 py-3.5">Subject &amp; Message</th>
+                        <th className="px-6 py-3.5">Submitted</th>
+                        <th className="px-6 py-3.5">Status</th>
+                        <th className="px-6 py-3.5 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredTickets.map((ticket) => (
+                        <tr
+                          key={ticket.id}
+                          onClick={() => setSelectedTicket(ticket)}
+                          className="hover:bg-[#F8F9FC] transition-colors cursor-pointer"
+                        >
+                          <td className="px-6 py-4 align-top">
+                            <p className="font-display font-bold text-[#0B1026] text-sm">{ticket.userName}</p>
+                            <p className="text-[11px] font-mono text-slate-500 mt-0.5">ID: {ticket.userId}</p>
+                          </td>
+                          <td className="px-6 py-4 max-w-md align-top">
+                            <p className="font-semibold text-[#0B1026] text-sm">{ticket.subject}</p>
+                            <p className="text-xs text-slate-500 mt-1 truncate-2-lines">{ticket.message}</p>
+                          </td>
+                          <td className="px-6 py-4 text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap align-top">
+                            {formatTicketTime(ticket.createdAt)}
+                          </td>
+                          <td className="px-6 py-4 align-top">
+                            <span
+                              className={cn(
+                                "text-xs font-semibold whitespace-nowrap",
+                                ticket.status === 'open'
+                                  ? "text-[#6D28D9]"
+                                  : ticket.status === 'in_progress'
+                                  ? "text-[#0B1026]"
+                                  : "text-[#0D9488]"
+                              )}
+                            >
+                              {formatTicketStatusLabel(ticket.status)}
+                            </span>
+                          </td>
+                          <td className="px-6 py-4 text-right align-top">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedTicket(ticket);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E5E7F0] bg-white text-[#6D28D9] hover:bg-[#F3EEFF] text-xs font-semibold transition-colors whitespace-nowrap"
+                            >
+                              <Eye size={14} />
+                              <span>Open</span>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile / Tablet Ticket Cards */}
+                <div className="lg:hidden divide-y divide-slate-100">
+                  {filteredTickets.map((ticket) => (
+                    <div
+                      key={ticket.id}
+                      onClick={() => setSelectedTicket(ticket)}
+                      className="p-4 space-y-2.5 hover:bg-[#F8F9FC] transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-display font-bold text-[#0B1026] text-sm truncate">
+                            {ticket.userName}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-500 break-all">
+                            ID: {ticket.userId}
+                          </p>
+                        </div>
+                        <span
+                          className={cn(
+                            "text-xs font-semibold shrink-0",
+                            ticket.status === 'open'
+                              ? "text-[#6D28D9]"
+                              : ticket.status === 'in_progress'
+                              ? "text-[#0B1026]"
+                              : "text-[#0D9488]"
+                          )}
+                        >
+                          {formatTicketStatusLabel(ticket.status)}
+                        </span>
+                      </div>
+
+                      <div>
+                        <p className="font-semibold text-[#0B1026] text-sm">{ticket.subject}</p>
+                        <p className="text-xs text-slate-600 mt-1 truncate-2-lines">{ticket.message}</p>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1 text-[11px] text-slate-500">
+                        <span className="font-mono tabular-nums">{formatTicketTime(ticket.createdAt)}</span>
+                        <span className="font-semibold text-[#6D28D9]">Read full ticket →</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* ANNOUNCEMENTS TAB */}
+        {activeTab === 'announcements' && (
+          <div className="p-5 sm:p-8 space-y-8">
+            <div className="bg-[#F8F9FC] p-5 sm:p-6 rounded-2xl border border-[#E5E7F0] space-y-4">
+              <h2 className="font-display font-bold text-[#0B1026] text-lg">Create Announcement</h2>
+              <textarea
+                value={newMsg}
+                onChange={(e) => setNewMsg(e.target.value)}
+                placeholder="Enter official announcement message..."
+                className="w-full p-4 bg-white border border-[#E2E5F0] rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#6D28D9]/15 focus:border-[#6D28D9] transition-colors min-h-[110px]"
+              />
+              <button
+                type="button"
+                onClick={handleCreateAnnouncement}
+                disabled={loading || !newMsg.trim()}
+                className="brand-gradient-cta text-white px-6 py-3 rounded-xl font-display font-bold text-sm transition-all disabled:opacity-50"
+              >
+                Post Announcement
+              </button>
+            </div>
+
             <div className="space-y-4">
-              <h2 className="font-bold text-[#1A1A1A] font-poppins text-lg">History</h2>
-              <div className="grid grid-cols-1 gap-4">
+              <h2 className="font-display font-bold text-[#0B1026] text-lg">Announcement History</h2>
+              <div className="space-y-3">
                 {announcements.map((ann) => (
-                  <div key={ann.id} className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm hover:shadow-md transition-shadow">
-                    <div className="flex items-start justify-between gap-4 mb-4">
-                      <div className="flex-1">
+                  <div key={ann.id} className="bg-white p-5 rounded-2xl border border-[#E5E7F0]">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                      <div className="flex-1 min-w-0">
                         {isEditingAnn === ann.id ? (
                           <div className="space-y-3">
                             <textarea
-                              defaultValue={ann.message}
-                              id={`edit-${ann.id}`}
-                              className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/10"
+                              value={editAnnText}
+                              onChange={(e) => setEditAnnText(e.target.value)}
+                              className="w-full p-3.5 bg-[#F8F9FC] border border-[#E2E5F0] rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#6D28D9]/15"
+                              rows={3}
                             />
                             <div className="flex gap-2">
                               <button
-                                onClick={() => {
-                                  const el = document.getElementById(`edit-${ann.id}`) as HTMLTextAreaElement;
-                                  handleUpdateAnnouncement(ann.id, el.value);
-                                }}
-                                className="bg-blue-600 text-white px-4 py-2 rounded-lg text-xs font-bold"
+                                type="button"
+                                onClick={() => handleUpdateAnnouncement(ann.id, editAnnText)}
+                                className="brand-gradient-cta text-white px-4 py-2 rounded-lg text-xs font-semibold"
                               >
                                 Save Changes
                               </button>
                               <button
-                                onClick={() => setIsEditingAnn(null)}
-                                className="bg-slate-100 text-slate-600 px-4 py-2 rounded-lg text-xs font-bold"
+                                type="button"
+                                onClick={() => {
+                                  setIsEditingAnn(null);
+                                  setEditAnnText('');
+                                }}
+                                className="bg-slate-100 text-slate-700 px-4 py-2 rounded-lg text-xs font-semibold"
                               >
                                 Cancel
                               </button>
                             </div>
                           </div>
                         ) : (
-                          <p className="text-slate-700 text-sm whitespace-pre-wrap font-medium">{ann.message}</p>
+                          <p className="text-slate-700 text-sm whitespace-pre-wrap leading-relaxed">{ann.message}</p>
                         )}
-                        <span className="text-[10px] text-slate-400 font-bold block mt-2 uppercase tracking-widest">
-                          Created {format(ann.createdAt.toMillis(), 'MMM dd, yyyy HH:mm')}
+                        <span className="text-[11px] text-slate-400 font-mono block mt-2">
+                          Created {ann.createdAt?.toMillis ? format(ann.createdAt.toMillis(), 'MMM dd, yyyy · HH:mm') : '—'}
                         </span>
                       </div>
-                      <div className="flex items-center gap-2">
+
+                      <div className="flex items-center gap-2 shrink-0">
                         <button
-                          onClick={() => setIsEditingAnn(ann.id)}
-                          className="p-2 text-slate-400 hover:text-blue-600 transition-colors"
+                          type="button"
+                          onClick={() => {
+                            setIsEditingAnn(ann.id);
+                            setEditAnnText(ann.message);
+                          }}
+                          className="p-2 rounded-lg border border-[#E5E7F0] text-slate-500 hover:text-[#6D28D9] hover:bg-[#F3EEFF] transition-colors"
+                          title="Edit"
                         >
-                          <Edit size={18} />
+                          <Pencil size={16} />
                         </button>
                         <button
+                          type="button"
                           onClick={() => handleToggleAnnouncement(ann.id, ann.active)}
                           className={cn(
-                            "flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all border",
-                            ann.active 
-                              ? "bg-green-50 text-green-600 border-green-100" 
-                              : "bg-slate-50 text-slate-400 border-slate-100"
+                            "px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors border",
+                            ann.active
+                              ? "bg-[#E6FAF7] text-[#0D9488] border-[#99F6E4]"
+                              : "bg-slate-50 text-slate-500 border-slate-200"
                           )}
                         >
                           {ann.active ? 'Active' : 'Disabled'}
@@ -745,7 +1752,7 @@ export default function AdminPage() {
                   </div>
                 ))}
                 {announcements.length === 0 && (
-                  <div className="text-center py-20 bg-slate-50 rounded-[2.5rem] border border-dashed text-slate-400">
+                  <div className="text-center py-14 bg-[#F8F9FC] rounded-2xl border border-dashed border-[#E5E7F0] text-sm text-slate-500">
                     No announcements found.
                   </div>
                 )}
@@ -754,181 +1761,281 @@ export default function AdminPage() {
           </div>
         )}
 
+        {/* MAINTENANCE TAB */}
         {activeTab === 'maintenance' && (
-          <div className="p-4 sm:p-8 space-y-6 sm:space-y-8 font-inter">
-            <div className="bg-[#F5F7FA]/30 p-5 sm:p-8 rounded-[2rem] sm:rounded-[2.5rem] border border-[#0A1F44]/5">
-              <div className="mb-6 sm:mb-8">
-                <h2 className="font-bold text-[#1A1A1A] font-poppins text-lg sm:text-xl flex items-center gap-2 mb-1.5">
-                  <Settings className="text-brand-blue" size={20} />
-                  Global Maintenance Console
-                </h2>
-                <p className="text-xs sm:text-sm text-slate-500">Configure scheduled app upgrades, customize messages, and define block behavior.</p>
-              </div>
+          <div className="p-5 sm:p-8 space-y-6">
+            <div className="pb-4 border-b border-slate-100">
+              <h2 className="font-display font-bold text-[#0B1026] text-lg sm:text-xl flex items-center gap-2">
+                <SlidersHorizontal className="text-[#6D28D9]" size={20} />
+                <span>Maintenance Mode Console</span>
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                Configure scheduled upgrades, maintenance messaging, and user access behavior.
+              </p>
+            </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 sm:gap-8">
-                {/* Form column */}
-                <div className="space-y-6">
-                  {/* Toggle 1: Enable Maintenance */}
-                  <div className="flex items-center justify-between p-4 bg-white border rounded-2xl shadow-sm">
-                    <div className="pr-4">
-                      <h4 className="font-bold text-[#1A1A1A] text-sm">Enable Maintenance Mode</h4>
-                      <p className="text-[11px] sm:text-xs text-slate-400">Puts the system offline and displays lock screen to users.</p>
-                    </div>
-                    <button
-                      onClick={() => setMaintenanceMode(!maintenanceMode)}
-                      className={cn(
-                        "w-12 h-6 rounded-full p-1 transition-colors duration-200 focus:outline-none shrink-0",
-                        maintenanceMode ? "bg-[#0A1F44]" : "bg-slate-200"
-                      )}
-                    >
-                      <div
-                        className={cn(
-                          "w-4 h-4 rounded-full bg-white shadow-md transform transition-transform duration-200",
-                          maintenanceMode ? "translate-x-6" : "translate-x-0"
-                        )}
-                      />
-                    </button>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 sm:gap-8">
+              <div className="space-y-5">
+                <div className="flex items-center justify-between p-4 bg-[#F8F9FC] border border-[#E5E7F0] rounded-2xl">
+                  <div className="pr-4">
+                    <h4 className="font-semibold text-[#0B1026] text-sm">Enable Maintenance Mode</h4>
+                    <p className="text-xs text-slate-500">Blocks user pages and displays the maintenance screen.</p>
                   </div>
-
-                  {/* Toggle 2: Allow Users During Maintenance */}
-                  <div className="flex items-center justify-between p-4 bg-white border rounded-2xl shadow-sm">
-                    <div className="pr-4">
-                      <h4 className="font-bold text-[#1A1A1A] text-sm">Allow Users During Maintenance</h4>
-                      <p className="text-[11px] sm:text-xs text-slate-400">If ON, users can access normal features even under maintenance mode.</p>
-                    </div>
-                    <button
-                      onClick={() => setAllowUsersDuringMaintenance(!allowUsersDuringMaintenance)}
-                      className={cn(
-                        "w-12 h-6 rounded-full p-1 transition-colors duration-200 focus:outline-none shrink-0",
-                        allowUsersDuringMaintenance ? "bg-green-600" : "bg-slate-200"
-                      )}
-                    >
-                      <div
-                        className={cn(
-                          "w-4 h-4 rounded-full bg-white shadow-md transform transition-transform duration-200",
-                          allowUsersDuringMaintenance ? "translate-x-6" : "translate-x-0"
-                        )}
-                      />
-                    </button>
-                  </div>
-
-                  {/* Custom Message */}
-                  <div className="space-y-2">
-                    <label className="block text-xs font-bold text-[#1A1A1A] uppercase tracking-wider">Custom Maintenance Message</label>
-                    <textarea
-                      value={maintenanceMessage}
-                      onChange={(e) => setMaintenanceMessage(e.target.value)}
-                      placeholder="e.g. Website is currently under maintenance. Please stay patient while we improve our services. We will be back soon."
-                      className="w-full p-4 bg-white border border-slate-200 rounded-2xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#0A1F44]/10 focus:border-[#0A1F44] transition-all font-inter min-h-[100px]"
-                    />
-                  </div>
-
-                  {/* End Date Pickers */}
-                  <div className="space-y-4">
-                    <label className="block text-xs font-bold text-[#1A1A1A] uppercase tracking-wider">Maintenance End Date & Time</label>
-                    
-                    <input
-                      type="datetime-local"
-                      value={maintenanceEndDate}
-                      onChange={(e) => setMaintenanceEndDate(e.target.value)}
-                      className="w-full p-4 bg-white border border-slate-200 rounded-2xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#0A1F44]/10 focus:border-[#0A1F44] transition-all font-mono"
-                    />
-
-                    {/* Quick Duration Builder */}
-                    <div className="bg-[#F5F7FA] p-4 sm:p-5 rounded-2xl border border-dashed space-y-3">
-                      <span className="text-xs font-bold text-slate-500 block">Or Quick-Set Remaining Duration:</span>
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Days</label>
-                          <input
-                            type="number"
-                            placeholder="0"
-                            value={daysHelper}
-                            onChange={(e) => setDaysHelper(e.target.value)}
-                            className="w-full p-3 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-bold"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Hours</label>
-                          <input
-                            type="number"
-                            placeholder="0"
-                            value={hoursHelper}
-                            onChange={(e) => setHoursHelper(e.target.value)}
-                            className="w-full p-3 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-bold"
-                          />
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleApplyDuration}
-                        className="w-full py-2.5 bg-slate-200 hover:bg-slate-300 rounded-xl font-bold text-xs text-slate-700 transition"
-                      >
-                        Calculate & Apply End Date
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Save Settings */}
                   <button
-                    onClick={handleSaveMaintenance}
-                    disabled={saveLoading}
-                    className="w-full bg-[#0A1F44] text-white py-3.5 rounded-xl font-bold hover:bg-[#152D5E] transition-all flex items-center justify-center gap-2 shadow-lg shadow-blue-950/10 text-xs sm:text-sm"
+                    type="button"
+                    onClick={() => setMaintenanceMode(!maintenanceMode)}
+                    className={cn(
+                      "w-12 h-6 rounded-full p-1 transition-colors shrink-0",
+                      maintenanceMode ? "bg-[#6D28D9]" : "bg-slate-300"
+                    )}
                   >
-                    {saveLoading ? "Saving Settings..." : "Save Maintenance Settings"}
+                    <div
+                      className={cn(
+                        "w-4 h-4 rounded-full bg-white shadow transform transition-transform",
+                        maintenanceMode ? "translate-x-6" : "translate-x-0"
+                      )}
+                    />
                   </button>
                 </div>
 
-                {/* Live Preview column */}
-                <div className="bg-slate-50 border rounded-3xl p-5 sm:p-6 space-y-4 sm:space-y-6 flex flex-col justify-between">
-                  <div className="space-y-4">
-                    <span className="text-xs uppercase tracking-widest text-slate-400 font-extrabold flex items-center gap-2">
-                      <Wrench size={14} className="animate-spin text-brand-gold shrink-0" />
-                      Live Preview (Mock)
-                    </span>
-                    <div className="bg-[#0A1F44] text-white rounded-2xl p-4 sm:p-6 text-center space-y-4 shadow-xl border border-white/5">
-                      <div className="flex items-center justify-center gap-1.5 select-none">
-                        <div className="w-6 h-6 bg-white/10 rounded-lg flex items-center justify-center text-brand-gold">
-                          <TrendingUp size={14} strokeWidth={3} />
-                        </div>
-                        <span className="font-display font-bold text-sm sm:text-base tracking-tight">PrimeProfit</span>
-                      </div>
-
-                      <div className="flex justify-center select-none pb-1">
-                        <div className="w-10 h-10 bg-brand-gold/10 text-brand-gold rounded-xl flex items-center justify-center">
-                          <AlertTriangle size={20} />
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <h4 className="text-sm sm:text-base font-extrabold text-[#FFF] tracking-tight">Website Under Maintenance</h4>
-                        <p className="text-slate-300 text-[11px] leading-relaxed max-w-xs mx-auto">
-                          {maintenanceMessage || "We are currently performing scheduled maintenance to improve our services. We'll be back online shortly!"}
-                        </p>
-                      </div>
-
-                      {maintenanceEndDate && (
-                        <div className="bg-white/5 border border-white/10 rounded-xl py-1.5 px-3 inline-flex items-center gap-1.5 justify-center text-[10px] text-slate-300">
-                          <Clock size={11} className="text-brand-gold" />
-                          <span>Expected Return: {new Date(maintenanceEndDate).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
-                        </div>
+                <div className="flex items-center justify-between p-4 bg-[#F8F9FC] border border-[#E5E7F0] rounded-2xl">
+                  <div className="pr-4">
+                    <h4 className="font-semibold text-[#0B1026] text-sm">Allow Users During Maintenance</h4>
+                    <p className="text-xs text-slate-500">If ON, normal users can still access the site.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAllowUsersDuringMaintenance(!allowUsersDuringMaintenance)}
+                    className={cn(
+                      "w-12 h-6 rounded-full p-1 transition-colors shrink-0",
+                      allowUsersDuringMaintenance ? "bg-[#0D9488]" : "bg-slate-300"
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        "w-4 h-4 rounded-full bg-white shadow transform transition-transform",
+                        allowUsersDuringMaintenance ? "translate-x-6" : "translate-x-0"
                       )}
-                    </div>
-                  </div>
+                    />
+                  </button>
+                </div>
 
-                  <div className="bg-blue-50/50 p-4 rounded-xl border border-blue-100 flex items-start gap-2.5">
-                    <ShieldCheck className="text-[#0A1F44] shrink-0 mt-0.5" size={16} />
-                    <div className="text-[11px] sm:text-xs text-slate-600 space-y-1">
-                      <span className="font-bold text-[#0A1F44] block">How this works</span>
-                      <p className="leading-relaxed">When Maintenance mode is Enabled, visiting any page besides Admin or Login will securely render the Maintenance page instead of the app's components, effectively locking down the site for regular users.</p>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">Custom Maintenance Message</label>
+                  <textarea
+                    value={maintenanceMessage}
+                    onChange={(e) => setMaintenanceMessage(e.target.value)}
+                    placeholder="e.g. Website is currently under maintenance. Please stay patient while we improve our services."
+                    className="w-full p-3.5 bg-white border border-[#E2E5F0] rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#6D28D9]/15 focus:border-[#6D28D9] min-h-[100px]"
+                  />
+                </div>
+
+                <div className="space-y-3">
+                  <label className="block text-xs font-semibold text-slate-700">Maintenance End Date &amp; Time</label>
+                  <input
+                    type="datetime-local"
+                    value={maintenanceEndDate}
+                    onChange={(e) => setMaintenanceEndDate(e.target.value)}
+                    className="w-full p-3.5 bg-white border border-[#E2E5F0] rounded-xl text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#6D28D9]/15"
+                  />
+
+                  <div className="bg-[#F8F9FC] p-4 rounded-2xl border border-dashed border-[#CBD5E1] space-y-3">
+                    <span className="text-xs font-semibold text-slate-600 block">Quick-Set Remaining Duration</span>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-[11px] text-slate-500 font-medium block mb-1">Days</label>
+                        <input
+                          type="number"
+                          placeholder="0"
+                          value={daysHelper}
+                          onChange={(e) => setDaysHelper(e.target.value)}
+                          className="w-full p-2.5 bg-white border border-[#E2E5F0] rounded-lg text-sm font-mono font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-slate-500 font-medium block mb-1">Hours</label>
+                        <input
+                          type="number"
+                          placeholder="0"
+                          value={hoursHelper}
+                          onChange={(e) => setHoursHelper(e.target.value)}
+                          className="w-full p-2.5 bg-white border border-[#E2E5F0] rounded-lg text-sm font-mono font-bold"
+                        />
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={handleApplyDuration}
+                      className="w-full py-2.5 bg-[#E5E7F0] hover:bg-slate-300 rounded-lg font-semibold text-xs text-[#0B1026] transition-colors"
+                    >
+                      Calculate &amp; Apply End Date
+                    </button>
                   </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSaveMaintenance}
+                  disabled={saveLoading}
+                  className="w-full brand-gradient-cta text-white py-3.5 rounded-xl font-display font-bold text-sm transition-all disabled:opacity-50"
+                >
+                  {saveLoading ? 'Saving Settings...' : 'Save Maintenance Settings'}
+                </button>
+              </div>
+
+              <div className="bg-[#F8F9FC] border border-[#E5E7F0] rounded-2xl p-5 sm:p-6 space-y-5 flex flex-col justify-between">
+                <div className="space-y-4">
+                  <span className="text-xs font-semibold text-slate-500 flex items-center gap-2">
+                    <Wrench size={14} className="text-[#6D28D9] shrink-0" />
+                    <span>Live Preview</span>
+                  </span>
+
+                  <div className="brand-gradient-surface text-white rounded-2xl p-6 text-center space-y-4 border border-white/10">
+                    <div className="flex justify-center">
+                      <BrandLogo variant="light" size="sm" />
+                    </div>
+
+                    <div className="w-11 h-11 bg-white/10 text-[#5EEAD4] rounded-xl flex items-center justify-center mx-auto">
+                      <Wrench size={20} />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <h4 className="text-base font-display font-bold text-white">Website Under Maintenance</h4>
+                      <p className="text-slate-300 text-xs leading-relaxed max-w-xs mx-auto">
+                        {maintenanceMessage || 'We are currently performing scheduled maintenance to improve our services. We will be back online shortly.'}
+                      </p>
+                    </div>
+
+                    {maintenanceEndDate && (
+                      <div className="bg-white/5 border border-white/10 rounded-xl py-2 px-3 inline-flex items-center gap-1.5 justify-center text-[11px] text-slate-300 tabular-nums">
+                        <Clock3 size={12} className="text-[#5EEAD4]" />
+                        <span>
+                          Expected Return:{' '}
+                          {new Date(maintenanceEndDate).toLocaleDateString('en-US', {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit'
+                          })}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-white p-4 rounded-xl border border-[#E5E7F0] flex items-start gap-2.5">
+                  <SlidersHorizontal className="text-[#6D28D9] shrink-0 mt-0.5" size={16} />
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    When Maintenance Mode is active and user access is off, standard users see the Maintenance screen while administrators retain full access.
+                  </p>
                 </div>
               </div>
             </div>
           </div>
         )}
       </div>
+
+      {/* Support Ticket Detail Modal */}
+      <AnimatePresence>
+        {selectedTicket && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-[#0B1026]/60 backdrop-blur-sm"
+            onClick={() => setSelectedTicket(null)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={{ duration: 0.16 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-3xl border border-[#E5E7F0] shadow-2xl max-w-xl w-full overflow-hidden max-h-[90vh] flex flex-col"
+            >
+              <div className="brand-gradient-surface flex items-center justify-between px-6 py-4 text-white">
+                <div className="min-w-0 pr-3">
+                  <span className="text-xs font-semibold text-[#5EEAD4] block">Support Ticket</span>
+                  <h3 className="text-lg font-display font-bold truncate">
+                    {selectedTicket.subject}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTicket(null)}
+                  aria-label="Close ticket details"
+                  className="w-9 h-9 rounded-xl flex items-center justify-center text-white/70 hover:text-white hover:bg-white/15 transition-colors shrink-0"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="p-6 overflow-y-auto space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 bg-[#F8F9FC] rounded-2xl border border-[#E5E7F0] text-xs">
+                  <div>
+                    <span className="text-slate-500 block">User Name</span>
+                    <span className="font-semibold text-[#0B1026] text-sm">{selectedTicket.userName}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">User Account ID</span>
+                    <span className="font-mono text-slate-800 break-all">{selectedTicket.userId}</span>
+                  </div>
+                  {selectedTicket.userEmail && (
+                    <div>
+                      <span className="text-slate-500 block">Email</span>
+                      <span className="text-slate-800 break-all">{selectedTicket.userEmail}</span>
+                    </div>
+                  )}
+                  <div>
+                    <span className="text-slate-500 block">Submission Date &amp; Time</span>
+                    <span className="font-mono text-slate-800 tabular-nums">
+                      {formatTicketTime(selectedTicket.createdAt)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="text-xs font-semibold text-slate-500 block">Complete Message</span>
+                  <div className="p-4 bg-white border border-[#E5E7F0] rounded-2xl text-sm text-slate-800 leading-relaxed whitespace-pre-wrap break-words max-h-64 overflow-y-auto">
+                    {selectedTicket.message}
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <span className="text-xs font-semibold text-slate-700 block">Ticket Status</span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { id: 'open', label: 'Open' },
+                      { id: 'in_progress', label: 'In Progress' },
+                      { id: 'resolved', label: 'Resolved' },
+                    ].map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        disabled={ticketStatusLoading}
+                        onClick={() => handleUpdateTicketStatus(selectedTicket.id, st.id as SupportTicket['status'])}
+                        className={cn(
+                          "py-2.5 px-3 rounded-xl text-xs font-semibold border transition-colors",
+                          selectedTicket.status === st.id
+                            ? st.id === 'resolved'
+                              ? "bg-[#0D9488] text-white border-[#0D9488]"
+                              : st.id === 'in_progress'
+                              ? "bg-[#0B1026] text-white border-[#0B1026]"
+                              : "bg-[#6D28D9] text-white border-[#6D28D9]"
+                            : "bg-white text-slate-700 border-[#E5E7F0] hover:bg-[#F8F9FC]"
+                        )}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

@@ -16,10 +16,11 @@ export interface UserProfile {
   username: string;
   email: string;
   referralCode: string;
-  referredBy?: string;
+  referredBy?: string | null;
   uplinePath?: string[]; // [LevelA_UID, LevelB_UID, LevelC_UID]
   teamStats?: TeamStats;
   balance: number;
+  unlockedBalance?: number;
   totalEarnings: number;
   teamEarnings: number;
   rewards: number;
@@ -27,6 +28,7 @@ export interface UserProfile {
   lastCycleAt?: Timestamp;
   status: 'active' | 'blocked';
   isAdmin: boolean;
+  role?: string;
   createdAt: Timestamp;
 }
 
@@ -53,6 +55,8 @@ export interface Withdrawal {
   id: string;
   userId: string;
   amount: number;
+  fee?: number;
+  netAmount?: number;
   walletAddress: string;
   status: 'pending' | 'approved' | 'rejected';
   timestamp: Timestamp;
@@ -83,5 +87,17 @@ export interface AppConfig {
   maintenanceEndDate?: string;
   maintenanceMessage?: string;
   allowUsersDuringMaintenance?: boolean;
+}
+
+export interface SupportTicket {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  subject: string;
+  message: string;
+  status: 'open' | 'in_progress' | 'resolved';
+  createdAt: Timestamp;
+  updatedAt?: Timestamp;
 }
 

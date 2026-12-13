@@ -9,16 +9,14 @@ import { db } from '../lib/firebase';
 import { collection, addDoc, query, where, onSnapshot, orderBy, Timestamp, increment, updateDoc, doc } from 'firebase/firestore';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
-  Wallet, 
-  ArrowUpCircle, 
-  ArrowDownCircle, 
+  ArrowUpRight, 
+  ArrowDownLeft, 
   Copy, 
   CheckCircle2, 
-  Clock, 
+  Clock3, 
   XCircle,
   AlertCircle,
-  History,
-  QrCode
+  History
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { format } from 'date-fns';
@@ -39,6 +37,7 @@ export default function AssetsPage() {
   const [copied, setCopied] = useState(false);
 
   const WALLET_ADDRESS = "0xD0F01a65C4dE886D333536241b2415a43289Bf7c";
+  const WITHDRAW_FEE = 3;
 
   useEffect(() => {
     if (!profile) return;
@@ -49,7 +48,6 @@ export default function AssetsPage() {
     fourDaysAgo.setDate(fourDaysAgo.getDate() - 4);
     const filterTimestamp = Timestamp.fromDate(fourDaysAgo);
 
-    // Fetch both deposits and withdrawals for history - limited to last 4 days
     const dQuery = query(
       collection(db, 'deposits'), 
       where('userId', '==', profile.uid), 
@@ -100,10 +98,15 @@ export default function AssetsPage() {
     e.preventDefault();
     if (!profile) return;
     const depositAmount = parseFloat(amount);
+    const trimmedProof = proof.trim();
 
-    if (depositAmount < 15) {
+    if (isNaN(depositAmount) || depositAmount < 15) {
       setError('Minimum deposit is $15');
-      setLoading(false);
+      return;
+    }
+
+    if (!trimmedProof) {
+      setError('Please enter your transaction proof (TXID) before submitting.');
       return;
     }
 
@@ -115,7 +118,7 @@ export default function AssetsPage() {
       await addDoc(collection(db, 'deposits'), {
         userId: profile.uid,
         amount: depositAmount,
-        proof: proof,
+        proof: trimmedProof.slice(0, 500),
         status: 'pending',
         timestamp: Timestamp.now()
       });
@@ -132,9 +135,11 @@ export default function AssetsPage() {
   const handleWithdraw = async (e: FormEvent) => {
     e.preventDefault();
     if (!profile) return;
-    const withdrawAmount = parseFloat(amount);
+    const withdrawAmount = Math.round(parseFloat(amount) * 100) / 100;
 
-    if (withdrawAmount < 30) {
+    const unlockedBalance = profile.unlockedBalance || 0;
+
+    if (isNaN(withdrawAmount) || withdrawAmount < 30) {
       setError('Minimum withdrawal is $30');
       return;
     }
@@ -144,40 +149,44 @@ export default function AssetsPage() {
       return;
     }
 
-    if (withdrawAmount > profile.balance) {
-      setError('Insufficient balance');
+    if (withdrawAmount > unlockedBalance) {
+      setError(`Insufficient unlocked balance ($${unlockedBalance.toFixed(2)} withdrawable). Locked funds must be unlocked by an administrator.`);
       return;
     }
+
+    const netAmount = Math.max(0, Math.round((withdrawAmount - WITHDRAW_FEE) * 100) / 100);
 
     setLoading(true);
     setError('');
     setSuccess('');
 
     try {
-      // Deduct balance immediately (lock funds)
       await updateDoc(doc(db, 'users', profile.uid), {
-        balance: increment(-withdrawAmount)
+        unlockedBalance: increment(-withdrawAmount)
       });
 
       await addDoc(collection(db, 'withdrawals'), {
         userId: profile.uid,
         amount: withdrawAmount,
+        fee: WITHDRAW_FEE,
+        netAmount,
         walletAddress: walletAddress.trim(),
         status: 'pending',
         timestamp: Timestamp.now()
       });
 
-      // Log transaction
       await addDoc(collection(db, 'transactions'), {
         userId: profile.uid,
-        amount: -withdrawAmount,
+        amount: withdrawAmount,
+        fee: WITHDRAW_FEE,
+        netAmount,
         type: 'withdrawal_request',
         status: 'pending',
         walletAddress: walletAddress.trim(),
         timestamp: Timestamp.now()
       });
 
-      setSuccess('Withdrawal request submitted! Processing time is 72 hours.');
+      setSuccess(`Withdrawal request submitted! Net payout after $${WITHDRAW_FEE.toFixed(2)} fee: $${netAmount.toFixed(2)}. Processing time is 72 hours.`);
       setAmount('');
       setWalletAddress('');
     } catch (err: any) {
@@ -194,42 +203,57 @@ export default function AssetsPage() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-8 pb-10 font-inter">
-      <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold text-[#1A1A1A] font-poppins flex items-center gap-3">
-            <Wallet className="text-[#0A1F44]" size={32} />
-            My Assets
-          </h1>
-          <p className="text-[#6B7280] mt-1">Manage your deposits, withdrawals and history.</p>
+    <div className="space-y-8 pb-10">
+      <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="text-2xl sm:text-3xl font-display font-bold text-[#0B1026]">My Assets</h1>
+          <p className="text-sm text-slate-500 font-medium">Manage your deposits, withdrawals, and recent transactions.</p>
         </div>
-        <div className="bg-white p-4 px-8 border rounded-[2rem] shadow-soft flex flex-col items-center">
-          <span className="text-[10px] uppercase font-bold text-[#6B7280] tracking-widest mb-1">Total Balance</span>
-          <span className="text-2xl font-bold text-[#0A1F44] font-poppins">${profile?.balance.toFixed(2)}</span>
+        <div className="bg-white px-5 py-3 border border-[#E5E7F0] rounded-2xl soft-shadow flex items-center divide-x divide-[#E5E7F0]">
+          <div className="pr-4">
+            <span className="text-[11px] font-semibold text-slate-500 block">Locked Balance</span>
+            <span className="text-lg font-display font-bold text-[#6D28D9] tabular-nums">
+              ${(profile?.balance || 0).toFixed(2)}
+            </span>
+          </div>
+          <div className="pl-4">
+            <span className="text-[11px] font-semibold text-slate-500 block">Unlocked (Withdrawable)</span>
+            <span className="text-lg font-display font-bold text-[#0D9488] tabular-nums">
+              ${(profile?.unlockedBalance || 0).toFixed(2)}
+            </span>
+          </div>
         </div>
       </header>
 
-      {/* Tabs */}
-      <div className="flex bg-white p-1.5 rounded-2xl border shadow-soft w-full sm:w-fit">
+      {/* Segmented Tabs */}
+      <div className="flex bg-white p-1 rounded-xl border border-[#E5E7F0] w-full sm:w-fit">
         <button
-          onClick={() => setActiveTab('deposit')}
+          onClick={() => {
+            setActiveTab('deposit');
+            setError('');
+            setSuccess('');
+          }}
           className={cn(
-            "flex-1 sm:flex-none px-10 py-3 rounded-xl font-bold transition-all flex items-center justify-center gap-2 font-poppins text-sm",
-            activeTab === 'deposit' ? "bg-[#0A1F44] text-white shadow-lg shadow-blue-900/10" : "text-[#6B7280] hover:bg-[#F5F7FA]"
+            "flex-1 sm:flex-none px-6 py-2.5 rounded-lg font-display font-bold transition-all flex items-center justify-center gap-2 text-sm whitespace-nowrap",
+            activeTab === 'deposit' ? "brand-gradient-cta text-white" : "text-slate-600 hover:bg-[#F3EEFF] hover:text-[#6D28D9]"
           )}
         >
-          <ArrowUpCircle size={16} />
-          Deposit
+          <ArrowDownLeft size={16} />
+          <span>Deposit</span>
         </button>
         <button
-          onClick={() => setActiveTab('withdraw')}
+          onClick={() => {
+            setActiveTab('withdraw');
+            setError('');
+            setSuccess('');
+          }}
           className={cn(
-            "flex-1 sm:flex-none px-10 py-3 rounded-xl font-bold transition-all flex items-center justify-center gap-2 font-poppins text-sm",
-            activeTab === 'withdraw' ? "bg-[#0A1F44] text-white shadow-lg shadow-blue-900/10" : "text-[#6B7280] hover:bg-[#F5F7FA]"
+            "flex-1 sm:flex-none px-6 py-2.5 rounded-lg font-display font-bold transition-all flex items-center justify-center gap-2 text-sm whitespace-nowrap",
+            activeTab === 'withdraw' ? "brand-gradient-cta text-white" : "text-slate-600 hover:bg-[#F3EEFF] hover:text-[#6D28D9]"
           )}
         >
-          <ArrowDownCircle size={16} />
-          Withdraw
+          <ArrowUpRight size={16} />
+          <span>Withdraw</span>
         </button>
       </div>
 
@@ -237,51 +261,62 @@ export default function AssetsPage() {
         {activeTab === 'deposit' && (
           <motion.div
             key="deposit"
-            initial={{ opacity: 0, scale: 0.98 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.98 }}
-            className="grid grid-cols-1 lg:grid-cols-2 gap-8"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            className="grid grid-cols-1 lg:grid-cols-2 gap-6"
           >
-            <div className="bg-white p-8 rounded-[2.5rem] border shadow-soft space-y-8">
-              <div className="flex items-start gap-4 p-6 bg-[#FFD700]/10 rounded-3xl border border-[#FFD700]/20">
-                <AlertCircle className="text-[#FFD700] shrink-0 mt-0.5" size={20} />
-                <div className="text-[#1A1A1A] text-sm leading-relaxed">
-                  <p className="font-bold mb-1 font-poppins uppercase tracking-wide text-xs">Security Notice</p>
-                  <p>Send only <span className="font-bold text-[#0A1F44] underline decoration-[#FFD700] decoration-2">USDT (BEP-20)</span> to the address below. Funds sent on other networks cannot be recovered.</p>
+            <section className="bg-white p-6 sm:p-8 rounded-3xl border border-[#E5E7F0] soft-shadow space-y-6">
+              <div className="flex items-start gap-3 p-4 bg-[#F3EEFF] rounded-2xl border border-[#DDD6FE]">
+                <AlertCircle className="text-[#6D28D9] shrink-0 mt-0.5" size={18} />
+                <div className="text-slate-800 text-xs sm:text-sm leading-relaxed">
+                  <p className="font-bold text-[#0B1026] mb-0.5">Security Notice</p>
+                  <p>
+                    Send only <strong className="text-[#6D28D9] underline decoration-[#14B8A6] decoration-2">USDT (BEP-20)</strong> to the address below. Funds sent on other networks cannot be recovered.
+                  </p>
                 </div>
               </div>
 
-              <div className="space-y-4">
-                <label className="text-[10px] font-bold uppercase text-[#6B7280] ml-1 tracking-widest font-inter">Deposit Address (BEP-20)</label>
-                <div className="p-8 bg-[#F5F7FA] rounded-3xl border border-dashed border-[#0A1F44]/10 flex flex-col items-center gap-6">
-                  <div className="bg-white p-4 rounded-3xl shadow-soft border border-[#0A1F44]/5">
-                    <QrCode size={160} className="text-[#0A1F44]" />
+              <div className="space-y-3">
+                <label className="text-xs font-semibold text-slate-600 block">
+                  Deposit Address (BEP-20)
+                </label>
+                <div className="p-6 bg-[#F8F9FC] rounded-2xl border border-[#E5E7F0] flex flex-col items-center gap-5">
+                  <div className="bg-white p-2.5 rounded-2xl border border-[#E5E7F0] shadow-xs">
+                    <img
+                      src="/assets/aistudio/image_c99c6551.png"
+                      alt="USDT BEP-20 Deposit QR Code"
+                      className="w-44 h-44 sm:w-48 sm:h-48 object-contain rounded-xl"
+                    />
                   </div>
-                  <div className="flex items-center gap-3 w-full">
-                    <div className="flex-1 bg-white p-4 rounded-2xl border font-mono text-xs text-[#6B7280] truncate shadow-sm">
+                  <div className="flex items-center gap-2 w-full">
+                    <div className="flex-1 bg-white px-3.5 py-3 rounded-xl border border-[#E5E7F0] font-mono text-xs text-slate-700 select-all truncate">
                       {WALLET_ADDRESS}
                     </div>
                     <button 
+                      type="button"
                       onClick={copyAddress}
                       className={cn(
-                        "p-4 rounded-2xl transition-all shadow-sm border",
-                        copied ? "bg-[#00C853] text-white border-transparent" : "bg-white text-[#0A1F44] hover:bg-[#F5F7FA]"
+                        "px-3.5 py-3 rounded-xl transition-colors border text-xs font-semibold flex items-center gap-1.5 shrink-0 min-h-[44px]",
+                        copied ? "bg-[#0D9488] text-white border-transparent" : "bg-white border-[#E5E7F0] text-[#0B1026] hover:border-[#6D28D9]/40"
                       )}
                     >
-                      {copied ? <CheckCircle2 size={20} /> : <Copy size={20} />}
+                      {copied ? <CheckCircle2 size={16} /> : <Copy size={16} />}
+                      <span>{copied ? 'Copied' : 'Copy'}</span>
                     </button>
                   </div>
                 </div>
               </div>
-            </div>
+            </section>
 
-            <div className="bg-white p-8 rounded-[2.5rem] border shadow-soft">
-              <h2 className="text-xl font-bold text-[#1A1A1A] font-poppins mb-8">Submit Deposit Request</h2>
-              <form onSubmit={handleDeposit} className="space-y-6">
-                <div className="space-y-2">
-                  <div className="flex justify-between items-center mb-1">
-                    <label className="text-sm font-semibold text-[#1A1A1A] ml-1">Deposit Amount ($)</label>
-                    <span className="text-[10px] font-bold text-[#6B7280] uppercase tracking-widest">Min $15.00</span>
+            <section className="bg-white p-6 sm:p-8 rounded-3xl border border-[#E5E7F0] soft-shadow">
+              <h2 className="text-lg font-display font-bold text-[#0B1026] mb-6">Submit Deposit Request</h2>
+              <form onSubmit={handleDeposit} className="space-y-5">
+                <div className="space-y-1.5">
+                  <div className="flex justify-between items-center">
+                    <label className="text-xs font-semibold text-slate-700">Deposit Amount ($)</label>
+                    <span className="text-xs font-semibold text-[#0D9488] tabular-nums">Min $15.00</span>
                   </div>
                   <input
                     type="number"
@@ -290,56 +325,60 @@ export default function AssetsPage() {
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
                     placeholder="0.00"
-                    className="w-full px-5 py-4 bg-[#F5F7FA] border border-transparent rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#0A1F44]/10 focus:border-[#0A1F44] transition-all font-bold font-poppins text-lg text-[#0A1F44]"
+                    className="w-full px-4 py-3.5 bg-[#F8F9FC] border border-[#E2E5F0] rounded-xl focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#6D28D9]/15 focus:border-[#6D28D9] transition-all font-mono font-bold text-lg text-[#0B1026] tabular-nums"
                   />
                 </div>
-                <div className="space-y-2">
-                  <label className="text-sm font-semibold text-[#1A1A1A] ml-1">Transaction Proof (Optional)</label>
+                <div className="space-y-1.5">
+                  <label htmlFor="deposit-proof" className="text-xs font-semibold text-slate-700">
+                    Transaction Proof (TXID) <span className="text-red-500">*</span>
+                  </label>
                   <textarea
+                    id="deposit-proof"
                     rows={4}
+                    required
+                    maxLength={500}
                     value={proof}
                     onChange={(e) => setProof(e.target.value)}
-                    placeholder="Enter transaction hash or relevant info for verification"
-                    className="w-full px-5 py-4 bg-[#F5F7FA] border border-transparent rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#0A1F44]/10 focus:border-[#0A1F44] transition-all text-sm h-32"
+                    placeholder="Enter your transaction hash (TXID) or payment proof for verification"
+                    className="w-full px-4 py-3 bg-[#F8F9FC] border border-[#E2E5F0] rounded-xl focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#6D28D9]/15 focus:border-[#6D28D9] transition-all text-sm font-mono resize-none"
                   />
                 </div>
 
-                {error && <div className="p-4 bg-red-50 text-red-600 text-sm rounded-2xl border border-red-100">{error}</div>}
-                {success && <div className="p-4 bg-[#00C853]/10 text-[#00C853] text-sm rounded-2xl border border-[#00C853]/20 font-bold">{success}</div>}
+                {error && <div className="p-3.5 bg-red-50 text-red-600 text-xs font-semibold rounded-xl border border-red-200">{error}</div>}
+                {success && <div className="p-3.5 bg-[#E6FAF7] text-[#0F766E] text-xs font-semibold rounded-xl border border-[#99F6E4]">{success}</div>}
 
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full bg-[#0A1F44] text-white py-4 rounded-2xl font-bold shadow-lg shadow-blue-900/10 hover:bg-[#142B5F] disabled:opacity-50 transition-all flex items-center justify-center gap-2 font-poppins"
+                  className="w-full brand-gradient-cta text-white py-3.5 rounded-xl font-display font-bold text-sm disabled:opacity-50 transition-all min-h-[46px] shadow-sm"
                 >
                   {loading ? 'Submitting...' : 'Submit Deposit Request'}
                 </button>
               </form>
-            </div>
+            </section>
           </motion.div>
         )}
 
         {activeTab === 'withdraw' && (
           <motion.div
             key="withdraw"
-            initial={{ opacity: 0, scale: 0.98 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.98 }}
-            className="grid grid-cols-1 md:grid-cols-2 gap-8"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            className="grid grid-cols-1 lg:grid-cols-2 gap-6"
           >
-            <div className="bg-white p-8 rounded-[2.5rem] border shadow-soft">
-              <div className="flex items-center gap-3 mb-8">
-                <div className="w-10 h-10 bg-[#F5F7FA] rounded-xl flex items-center justify-center text-[#0A1F44]">
-                  <ArrowDownCircle size={20} />
-                </div>
-                <h2 className="text-xl font-bold text-[#1A1A1A] font-poppins">Withdraw Funds</h2>
+            <section className="bg-white p-6 sm:p-8 rounded-3xl border border-[#E5E7F0] soft-shadow">
+              <div className="flex items-center gap-2.5 mb-6">
+                <ArrowUpRight size={20} className="text-[#6D28D9]" />
+                <h2 className="text-lg font-display font-bold text-[#0B1026]">Withdraw Funds</h2>
               </div>
               
-              <form onSubmit={handleWithdraw} className="space-y-6">
-                <div className="space-y-2">
-                  <div className="flex justify-between items-center mb-1">
-                    <label className="text-sm font-semibold text-[#1A1A1A] ml-1">Amount ($)</label>
-                    <span className="text-[10px] font-bold text-[#6B7280] uppercase tracking-widest">Min $30.00</span>
+              <form onSubmit={handleWithdraw} className="space-y-5">
+                <div className="space-y-1.5">
+                  <div className="flex justify-between items-center">
+                    <label className="text-xs font-semibold text-slate-700">Amount ($)</label>
+                    <span className="text-xs font-semibold text-[#0D9488] tabular-nums">Min $30.00</span>
                   </div>
                   <input
                     type="number"
@@ -348,155 +387,163 @@ export default function AssetsPage() {
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
                     placeholder="0.00"
-                    className="w-full px-5 py-4 bg-[#F5F7FA] border border-transparent rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#0A1F44]/10 focus:border-[#0A1F44] transition-all font-bold font-poppins text-lg text-[#0A1F44]"
+                    className="w-full px-4 py-3.5 bg-[#F8F9FC] border border-[#E2E5F0] rounded-xl focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#6D28D9]/15 focus:border-[#6D28D9] transition-all font-mono font-bold text-lg text-[#0B1026] tabular-nums"
                   />
                 </div>
 
-                <div className="space-y-2">
-                  <label className="text-sm font-semibold text-[#1A1A1A] ml-1">USDT BEP-20 Wallet Address</label>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-700">USDT BEP-20 Wallet Address</label>
                   <input
                     type="text"
                     required
                     value={walletAddress}
                     onChange={(e) => setWalletAddress(e.target.value)}
                     placeholder="0x..."
-                    className="w-full px-5 py-4 bg-[#F5F7FA] border border-transparent rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#0A1F44]/10 focus:border-[#0A1F44] transition-all text-sm font-mono"
+                    className="w-full px-4 py-3.5 bg-[#F8F9FC] border border-[#E2E5F0] rounded-xl focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#6D28D9]/15 focus:border-[#6D28D9] transition-all text-xs sm:text-sm font-mono"
                   />
                 </div>
 
-                <div className="p-6 bg-[#F5F7FA] rounded-3xl space-y-4 border border-[#0A1F44]/5">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-[#6B7280] font-medium font-inter">Processing Time</span>
-                    <span className="text-[#1A1A1A] font-bold font-poppins">72 Hours</span>
+                <div className="p-4 bg-[#F8F9FC] rounded-2xl border border-[#E5E7F0] space-y-2.5 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 font-medium">Available Unlocked Balance</span>
+                    <span className="text-[#0D9488] font-mono font-bold tabular-nums">
+                      ${(profile?.unlockedBalance || 0).toFixed(2)}
+                    </span>
                   </div>
-                  <div className="flex justify-between text-xs">
-                    <span className="text-[#6B7280] font-medium font-inter">Service Fee</span>
-                    <span className="text-[#00C853] font-bold font-poppins">$0.00 FREE</span>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 font-medium">Locked Balance (Not Withdrawable)</span>
+                    <span className="text-[#6D28D9] font-mono font-semibold tabular-nums">
+                      ${(profile?.balance || 0).toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 font-medium">Processing Time</span>
+                    <span className="text-[#0B1026] font-semibold">72 Hours</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 font-medium">Withdrawal Fee</span>
+                    <span className="text-[#6D28D9] font-mono font-semibold tabular-nums">
+                      ${WITHDRAW_FEE.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between pt-2 border-t border-[#E5E7F0]">
+                    <span className="text-slate-700 font-semibold">Net Payout</span>
+                    <span className="text-[#0D9488] font-mono font-bold tabular-nums">
+                      ${parseFloat(amount) >= 30 ? Math.max(0, parseFloat(amount) - WITHDRAW_FEE).toFixed(2) : '0.00'}
+                    </span>
                   </div>
                 </div>
 
-                {error && <div className="p-4 bg-red-50 text-red-600 text-sm rounded-2xl border border-red-100">{error}</div>}
-                {success && <div className="p-4 bg-[#00C853]/10 text-[#00C853] text-sm rounded-2xl border border-[#00C853]/20 font-bold">{success}</div>}
+                {error && <div className="p-3.5 bg-red-50 text-red-600 text-xs font-semibold rounded-xl border border-red-200">{error}</div>}
+                {success && <div className="p-3.5 bg-[#E6FAF7] text-[#0F766E] text-xs font-semibold rounded-xl border border-[#99F6E4]">{success}</div>}
 
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full bg-[#0A1F44] text-white py-5 rounded-2xl font-bold shadow-lg shadow-blue-900/10 hover:bg-[#142B5F] disabled:opacity-50 transition-all flex items-center justify-center gap-2 font-poppins"
+                  className="w-full brand-gradient-cta text-white py-3.5 rounded-xl font-display font-bold text-sm disabled:opacity-50 transition-all min-h-[46px] shadow-sm"
                 >
                   {loading ? 'Processing...' : 'Request Withdrawal'}
                 </button>
               </form>
-            </div>
+            </section>
 
-            <div className="bg-[#0A1F44] p-8 rounded-[2.5rem] text-white space-y-8 shadow-xl shadow-blue-900/10 border border-white/5">
+            <section className="brand-gradient-surface p-6 sm:p-8 rounded-3xl text-white space-y-6 border border-white/10 flex flex-col justify-between soft-shadow">
               <div className="space-y-2">
-                <h3 className="text-xl font-bold font-poppins text-[#FFD700]">Withdrawal Policy</h3>
-                <p className="text-[#6B7280] text-sm font-inter">Please read carefully before requesting.</p>
+                <h3 className="text-lg font-display font-bold text-[#5EEAD4]">Withdrawal Policy</h3>
+                <p className="text-slate-300 text-xs sm:text-sm">Please review the terms before submitting a request.</p>
               </div>
               
-              <ul className="space-y-6 text-sm">
-                <li className="flex items-start gap-4">
-                  <div className="w-6 h-6 rounded-lg bg-white/10 flex items-center justify-center shrink-0 text-[#FFD700] font-bold text-[10px]">01</div>
-                  <span className="text-white/80 leading-relaxed">Withdrawals are processed manually by our finance team to maintain network security.</span>
+              <ul className="space-y-4 text-sm">
+                <li className="flex items-start gap-3">
+                  <span className="text-[#5EEAD4] font-mono font-bold text-xs pt-0.5">01.</span>
+                  <span className="text-slate-200 leading-relaxed">Withdrawals are audited manually by our finance team to maintain network security.</span>
                 </li>
-                <li className="flex items-start gap-4">
-                  <div className="w-6 h-6 rounded-lg bg-white/10 flex items-center justify-center shrink-0 text-[#FFD700] font-bold text-[10px]">02</div>
-                  <span className="text-white/80 leading-relaxed">Standard processing time is up to 72 business hours after approval.</span>
+                <li className="flex items-start gap-3">
+                  <span className="text-[#5EEAD4] font-mono font-bold text-xs pt-0.5">02.</span>
+                  <span className="text-slate-200 leading-relaxed">Standard processing time is up to 72 business hours after approval.</span>
                 </li>
-                <li className="flex items-start gap-4">
-                  <div className="w-6 h-6 rounded-lg bg-white/10 flex items-center justify-center shrink-0 text-[#FFD700] font-bold text-[10px]">03</div>
-                  <span className="text-white/80 leading-relaxed">The minimum threshold for any withdrawal is strictly $30.00 USDT.</span>
+                <li className="flex items-start gap-3">
+                  <span className="text-[#5EEAD4] font-mono font-bold text-xs pt-0.5">03.</span>
+                  <span className="text-slate-200 leading-relaxed">Minimum withdrawal threshold is $30.00 USDT (BEP-20) with a flat $3.00 withdrawal fee.</span>
                 </li>
               </ul>
 
-              <div className="pt-8 border-t border-white/10 flex items-center gap-5">
-                <div className="w-14 h-14 bg-white/5 rounded-2xl flex items-center justify-center text-[#FFD700]">
-                  <Clock size={28} />
+              <div className="pt-5 border-t border-white/10 flex items-center gap-4">
+                <div className="w-11 h-11 bg-white/10 rounded-xl flex items-center justify-center text-[#5EEAD4] shrink-0">
+                  <Clock3 size={22} />
                 </div>
                 <div>
-                  <p className="text-[10px] font-bold text-[#6B7280] uppercase tracking-widest font-inter">Availability</p>
-                  <p className="font-bold font-poppins text-lg">24/7 Service</p>
+                  <p className="text-xs text-slate-300">Availability</p>
+                  <p className="font-display font-bold text-base">24/7 Service</p>
                 </div>
               </div>
-            </div>
+            </section>
           </motion.div>
         )}
-
       </AnimatePresence>
 
       {/* Unified History Section - Compact & Mobile Optimized */}
-      <section className="space-y-4 pt-4">
-        <div className="flex items-center gap-3 px-2">
-          <div className="w-8 h-8 rounded-xl bg-[#0A1F44]/5 flex items-center justify-center text-[#0A1F44]/40">
-            <History size={16} />
-          </div>
-          <h2 className="text-xs font-bold text-[#1A1A1A] uppercase tracking-[0.2em]">Transaction History</h2>
-          <div className="h-px flex-1 bg-gradient-to-r from-[#0A1F44]/10 to-transparent" />
+      <section className="space-y-4">
+        <div className="flex items-center gap-2.5">
+          <History size={18} className="text-[#6D28D9]" />
+          <h2 className="text-base font-display font-bold text-[#0B1026]">Transaction History</h2>
         </div>
 
-        <div className="bg-white rounded-[2rem] border border-[#0A1F44]/10 shadow-soft overflow-hidden min-h-[160px]">
+        <div className="bg-white rounded-3xl border border-[#E5E7F0] soft-shadow overflow-hidden min-h-[140px]">
           {isHistoryLoading ? (
-            <div className="flex flex-col items-center justify-center py-16 gap-3">
-              <motion.div 
-                animate={{ rotate: 360 }}
-                transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}
-                className="w-8 h-8 border-3 border-[#0A1F44]/5 border-t-[#0A1F44] rounded-full"
-              />
-              <span className="text-[10px] font-bold text-[#6B7280] uppercase tracking-widest">Updating...</span>
+            <div className="flex flex-col items-center justify-center py-12 gap-3">
+              <div className="w-7 h-7 border-2 border-[#E5E7F0] border-t-[#6D28D9] rounded-full animate-spin" />
+              <span className="text-xs font-semibold text-slate-500">Loading history...</span>
             </div>
           ) : history.length === 0 ? (
-            <div className="py-16 text-center">
-              <div className="flex flex-col items-center gap-3 opacity-20">
-                <History size={32} className="text-[#0A1F44]" />
-                <span className="text-xs font-medium text-[#0A1F44]">No activity yet.</span>
-              </div>
+            <div className="py-12 text-center space-y-2">
+              <History size={28} className="text-slate-300 mx-auto" />
+              <p className="text-xs font-medium text-slate-500">No recent deposit or withdrawal activity.</p>
             </div>
           ) : (
             <>
-              {/* Desktop Tabled View */}
+              {/* Desktop Table View */}
               <div className="hidden md:block overflow-x-auto">
-                <table className="w-full">
+                <table className="w-full text-left">
                   <thead>
-                    <tr className="bg-[#F5F7FA] border-b border-[#0A1F44]/5">
-                      <th className="px-8 py-4 text-left text-[9px] font-bold text-[#6B7280] uppercase tracking-widest">Date</th>
-                      <th className="px-8 py-4 text-left text-[9px] font-bold text-[#6B7280] uppercase tracking-widest">Type</th>
-                      <th className="px-8 py-4 text-left text-[9px] font-bold text-[#6B7280] uppercase tracking-widest">Amount</th>
-                      <th className="px-8 py-4 text-left text-[9px] font-bold text-[#6B7280] uppercase tracking-widest">Status</th>
+                    <tr className="bg-[#F8F9FC] border-b border-[#E5E7F0] text-xs font-semibold text-slate-500">
+                      <th className="px-6 py-3.5">Date &amp; Time</th>
+                      <th className="px-6 py-3.5">Type</th>
+                      <th className="px-6 py-3.5">Amount</th>
+                      <th className="px-6 py-3.5 text-right">Status</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#0A1F44]/5">
+                  <tbody className="divide-y divide-slate-100 text-sm">
                     {history.map((item) => (
-                      <tr key={item.id} className="hover:bg-[#F5F7FA]/30 transition-colors">
-                        <td className="px-8 py-4 text-xs text-[#1A1A1A] font-medium">
-                          {format(item.timestamp.toMillis(), 'MMM dd, HH:mm')}
+                      <tr key={item.id} className="hover:bg-[#F8F9FC] transition-colors">
+                        <td className="px-6 py-3.5 text-xs font-mono text-slate-600 tabular-nums">
+                          {format(item.timestamp.toMillis(), 'MMM dd, yyyy · HH:mm')}
                         </td>
-                        <td className="px-8 py-4">
-                          <div className={cn(
-                            "flex items-center gap-1.5 text-[11px] font-bold capitalize",
-                            item.type === 'deposit' ? "text-[#00C853]" : "text-[#FFD700]"
-                          )}>
-                            <div className={cn(
-                              "w-1.5 h-1.5 rounded-full",
-                              item.type === 'deposit' ? "bg-[#00C853]" : "bg-[#FFD700]"
-                            )}></div>
+                        <td className="px-6 py-3.5 font-semibold capitalize">
+                          <span className={item.type === 'deposit' ? 'text-[#0D9488]' : 'text-[#6D28D9]'}>
                             {item.type}
-                          </div>
+                          </span>
                         </td>
-                        <td className="px-8 py-4 text-xs font-bold text-[#0A1F44]">
-                          ${item.amount.toFixed(2)}
+                        <td className="px-6 py-3.5 font-mono font-bold text-[#0B1026] tabular-nums">
+                          <span>${item.amount.toFixed(2)}</span>
+                          {item.type === 'withdraw' && typeof item.fee === 'number' && (
+                            <span className="block text-[11px] font-normal text-slate-500">
+                              Fee ${item.fee.toFixed(2)} · Net ${(item.netAmount ?? Math.max(0, item.amount - item.fee)).toFixed(2)}
+                            </span>
+                          )}
                         </td>
-                        <td className="px-8 py-4">
-                          <div className={cn(
-                            "inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-tight font-poppins",
-                            item.status === 'pending' ? "bg-[#FFD700]/10 text-[#FFD700]" :
-                            item.status === 'approved' ? "bg-[#00C853]/10 text-[#00C853]" :
-                            "bg-red-50 text-red-600"
+                        <td className="px-6 py-3.5 text-right">
+                          <span className={cn(
+                            "inline-flex items-center gap-1.5 text-xs font-semibold capitalize",
+                            item.status === 'pending' ? "text-amber-600" :
+                            item.status === 'approved' ? "text-[#0D9488]" :
+                            "text-red-600"
                           )}>
-                            {item.status === 'pending' && <Clock size={8} />}
-                            {item.status === 'approved' && <CheckCircle2 size={8} />}
-                            {item.status === 'rejected' && <XCircle size={8} />}
+                            {item.status === 'pending' && <Clock3 size={13} />}
+                            {item.status === 'approved' && <CheckCircle2 size={13} />}
+                            {item.status === 'rejected' && <XCircle size={13} />}
                             {item.status}
-                          </div>
+                          </span>
                         </td>
                       </tr>
                     ))}
@@ -504,37 +551,44 @@ export default function AssetsPage() {
                 </table>
               </div>
 
-              {/* Mobile Card-List View - Ultra Compact */}
-              <div className="md:hidden divide-y divide-[#0A1F44]/5">
+              {/* Mobile Compact List View */}
+              <div className="md:hidden divide-y divide-slate-100">
                 {history.map((item) => (
-                  <div key={item.id} className="p-4 flex items-center justify-between hover:bg-[#F5F7FA]/30 transition-colors">
-                    <div className="flex items-center gap-3 overflow-hidden">
+                  <div key={item.id} className="p-3.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
                       <div className={cn(
-                        "w-8 h-8 rounded-full flex items-center justify-center shrink-0 border border-current opacity-20",
-                        item.type === 'deposit' ? "text-[#00C853]" : "text-[#FFD700]"
+                        "w-8 h-8 rounded-lg flex items-center justify-center shrink-0",
+                        item.type === 'deposit' ? "bg-[#E6FAF7] text-[#0D9488]" : "bg-[#F3EEFF] text-[#6D28D9]"
                       )}>
-                        {item.type === 'deposit' ? <ArrowUpCircle size={14} /> : <ArrowDownCircle size={14} />}
+                        {item.type === 'deposit' ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}
                       </div>
-                      <div className="min-w-0 pr-2">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[11px] font-bold text-[#1A1A1A] capitalize">{item.type}</span>
-                          <span className="text-[9px] text-[#6B7280] font-medium truncate">
-                            {format(item.timestamp.toMillis(), 'HH:mm • MMM dd')}
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <span className="font-bold text-[#0B1026] capitalize">{item.type}</span>
+                          <span className="text-slate-300">·</span>
+                          <span className={cn(
+                            "font-semibold capitalize",
+                            item.status === 'pending' ? "text-amber-600" :
+                            item.status === 'approved' ? "text-[#0D9488]" :
+                            "text-red-600"
+                          )}>
+                            {item.status}
                           </span>
                         </div>
-                        <div className={cn(
-                          "inline-flex items-baseline gap-1 text-[8px] font-bold uppercase tracking-widest",
-                          item.status === 'pending' ? "text-[#FFD700]" :
-                          item.status === 'approved' ? "text-[#00C853]" :
-                          "text-red-500"
-                        )}>
-                          <span className="w-1 h-1 rounded-full bg-current" />
-                          {item.status}
-                        </div>
+                        <p className="text-[11px] font-mono text-slate-500 tabular-nums truncate">
+                          {format(item.timestamp.toMillis(), 'MMM dd, yyyy · HH:mm')}
+                        </p>
                       </div>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="text-sm font-bold text-[#0A1F44] tracking-tight">${item.amount.toFixed(2)}</p>
+                      <p className="text-sm font-mono font-bold text-[#0B1026] tabular-nums">
+                        ${item.amount.toFixed(2)}
+                      </p>
+                      {item.type === 'withdraw' && typeof item.fee === 'number' && (
+                        <p className="text-[10px] font-mono text-slate-500 tabular-nums">
+                          Fee ${item.fee.toFixed(2)} · Net ${(item.netAmount ?? Math.max(0, item.amount - item.fee)).toFixed(2)}
+                        </p>
+                      )}
                     </div>
                   </div>
                 ))}

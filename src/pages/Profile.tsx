@@ -5,16 +5,15 @@
 
 import React, { useState } from 'react';
 import { useAuth } from '../App';
-import { motion } from 'motion/react';
 import { 
-  User as UserIcon, 
-  Mail, 
+  UserRound, 
+  AtSign, 
   Fingerprint, 
-  Edit3, 
+  Pencil, 
   Check, 
   X,
-  Shield,
-  Calendar,
+  ShieldCheck,
+  CalendarDays,
   AlertCircle
 } from 'lucide-react';
 import { doc, updateDoc } from 'firebase/firestore';
@@ -54,108 +53,92 @@ export default function ProfilePage() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-8 pb-20 font-inter">
-      <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold text-[#1A1A1A] font-poppins flex items-center gap-3">
-            <div className="w-12 h-12 bg-brand-blue rounded-2xl flex items-center justify-center text-brand-gold shadow-lg shadow-brand-blue/10">
-              <UserIcon size={24} />
-            </div>
-            My Profile
-          </h1>
-          <p className="text-[#6B7280] mt-1">Manage your account identity and security settings.</p>
-        </div>
+    <div className="max-w-4xl mx-auto space-y-8 pb-10">
+      <header className="space-y-1">
+        <h1 className="text-2xl sm:text-3xl font-display font-bold text-[#0B1026]">My Profile</h1>
+        <p className="text-sm text-slate-500 font-medium">Manage your account identity and verification details.</p>
       </header>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* Profile Card */}
-        <motion.div 
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="lg:col-span-1"
-        >
-          <div className="bg-white rounded-[2.5rem] border border-slate-100 soft-shadow overflow-hidden">
-            <div className="h-24 bg-brand-blue relative">
-              <div className="absolute -bottom-10 left-1/2 -translate-x-1/2">
-                <div className="w-20 h-20 rounded-3xl bg-white p-1 shadow-md">
-                   <div className="w-full h-full rounded-2xl bg-brand-gold flex items-center justify-center text-brand-blue text-3xl font-bold font-poppins">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Profile Summary Card */}
+        <section className="lg:col-span-1">
+          <div className="bg-white rounded-3xl border border-[#E5E7F0] soft-shadow overflow-hidden">
+            <div className="h-22 brand-gradient-surface relative">
+              <div className="absolute -bottom-9 left-1/2 -translate-x-1/2">
+                <div className="w-18 h-18 rounded-2xl bg-white p-1 border border-[#E5E7F0] shadow-sm">
+                  <div className="w-full h-full rounded-xl brand-gradient-cta flex items-center justify-center text-white text-2xl font-display font-bold">
                     {profile?.username?.charAt(0).toUpperCase()}
-                   </div>
+                  </div>
                 </div>
               </div>
             </div>
-            <div className="pt-14 pb-8 px-6 text-center">
-              <h2 className="text-xl font-bold text-slate-900 font-poppins mb-1">{profile?.username}</h2>
-              <p className="text-xs font-bold text-brand-gold uppercase tracking-[0.2em] mb-4">Prime Partner</p>
+            <div className="pt-12 pb-6 px-5 text-center space-y-4">
+              <div>
+                <h2 className="text-lg font-display font-bold text-[#0B1026]">{profile?.username}</h2>
+                <p className="text-xs font-semibold text-[#0D9488] mt-0.5">Prime Partner</p>
+              </div>
               
-              <div className="flex flex-col gap-2 mt-6">
-                <div className="flex items-center justify-between p-3 bg-slate-50 rounded-xl">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">UID</span>
-                  <span className="text-xs font-mono font-bold text-brand-blue">{profile?.uid.slice(0, 12)}...</span>
+              <div className="space-y-2 pt-2 border-t border-slate-100 text-xs">
+                <div className="flex items-center justify-between py-2.5 px-3.5 bg-[#F8F9FC] rounded-xl border border-[#E5E7F0]">
+                  <span className="font-semibold text-slate-500">UID</span>
+                  <span className="font-mono font-semibold text-[#6D28D9]">{profile?.uid.slice(0, 12)}...</span>
                 </div>
-                <div className="flex items-center justify-between p-3 bg-slate-50 rounded-xl">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Joined</span>
-                  <span className="text-xs font-bold text-slate-600">
+                <div className="flex items-center justify-between py-2.5 px-3.5 bg-[#F8F9FC] rounded-xl border border-[#E5E7F0]">
+                  <span className="font-semibold text-slate-500">Joined</span>
+                  <span className="font-mono font-semibold text-[#0B1026] tabular-nums">
                     {profile?.createdAt ? format(profile.createdAt.toMillis(), 'MMM yyyy') : 'N/A'}
                   </span>
                 </div>
               </div>
             </div>
           </div>
-        </motion.div>
+        </section>
 
-        {/* Form Container */}
-        <motion.div 
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.1 }}
-          className="lg:col-span-2 space-y-8"
-        >
-          <div className="bg-white p-8 md:p-10 rounded-[2.5rem] border border-slate-100 soft-shadow">
-            <div className="flex items-center gap-3 mb-10">
-              <div className="w-10 h-10 bg-[#F5F7FA] rounded-xl flex items-center justify-center text-brand-blue">
-                <Edit3 size={20} />
-              </div>
-              <h2 className="text-xl font-bold text-[#1A1A1A] font-poppins">Account Details</h2>
+        {/* Account Details Form */}
+        <div className="lg:col-span-2 space-y-6">
+          <section className="bg-white p-6 sm:p-8 rounded-3xl border border-[#E5E7F0] soft-shadow space-y-6">
+            <div className="flex items-center gap-2.5">
+              <Pencil size={18} className="text-[#6D28D9]" />
+              <h2 className="text-lg font-display font-bold text-[#0B1026]">Account Details</h2>
             </div>
 
-            <form onSubmit={handleUpdateUsername} className="space-y-8">
-              {/* Username Field */}
-              <div className="space-y-3">
-                <div className="flex justify-between items-center px-1">
-                  <label className="text-xs font-bold text-slate-400 uppercase tracking-widest">User Identity</label>
+            <form onSubmit={handleUpdateUsername} className="space-y-5">
+              <div className="space-y-1.5">
+                <div className="flex justify-between items-center">
+                  <label className="text-xs font-semibold text-slate-600">User Identity</label>
                   {!isEditing && (
                     <button 
                       type="button"
-                      onClick={() => setIsEditing(true)}
-                      className="text-xs font-bold text-brand-blue hover:text-brand-gold transition-colors flex items-center gap-1"
+                      onClick={() => {
+                        setNewUsername(profile?.username || '');
+                        setIsEditing(true);
+                      }}
+                      className="text-xs font-semibold text-[#6D28D9] hover:text-[#0D9488] transition-colors flex items-center gap-1"
                     >
-                      <Edit3 size={14} />
-                      Modify
+                      <Pencil size={13} />
+                      <span>Modify</span>
                     </button>
                   )}
                 </div>
                 
-                <div className="relative group">
-                  <div className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-brand-blue transition-colors">
-                    <UserIcon size={20} />
-                  </div>
+                <div className="relative">
+                  <UserRound size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
                   {isEditing ? (
                     <div className="flex gap-2">
-                       <input
+                      <input
                         type="text"
                         value={newUsername}
                         onChange={(e) => setNewUsername(e.target.value)}
-                        className="flex-1 pl-14 pr-4 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-brand-blue/10 focus:border-brand-blue transition-all font-bold text-brand-blue"
+                        className="flex-1 pl-11 pr-4 py-3 bg-[#F8F9FC] border border-[#E2E5F0] rounded-xl focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#6D28D9]/15 focus:border-[#6D28D9] font-semibold text-sm text-[#0B1026]"
                         placeholder="Enter new username"
                         autoFocus
                       />
                       <button 
                         type="submit"
                         disabled={loading}
-                        className="p-4 bg-brand-blue text-white rounded-2xl hover:bg-brand-blue/90 disabled:opacity-50 transition-all shadow-lg shadow-brand-blue/10"
+                        className="px-4 brand-gradient-cta text-white rounded-xl disabled:opacity-50 transition-all"
                       >
-                        <Check size={20} />
+                        <Check size={18} />
                       </button>
                       <button 
                         type="button"
@@ -163,74 +146,68 @@ export default function ProfilePage() {
                           setIsEditing(false);
                           setNewUsername(profile?.username || '');
                         }}
-                        className="p-4 bg-white border border-slate-200 text-slate-400 rounded-2xl hover:bg-slate-50 transition-all font-bold"
+                        className="px-4 bg-white border border-[#E5E7F0] text-slate-500 rounded-xl hover:bg-slate-50 transition-colors"
                       >
-                        <X size={20} />
+                        <X size={18} />
                       </button>
                     </div>
                   ) : (
-                    <div className="pl-14 pr-4 py-4 bg-[#F5F7FA] border border-transparent rounded-2xl font-bold text-slate-900 cursor-not-allowed">
+                    <div className="pl-11 pr-4 py-3 bg-[#F8F9FC] border border-[#E5E7F0] rounded-xl font-semibold text-sm text-[#0B1026]">
                       {profile?.username}
                     </div>
                   )}
                 </div>
               </div>
 
-              {/* Email (Read-only) */}
-              <div className="space-y-3 opacity-80">
-                <label className="text-xs font-bold text-slate-400 uppercase tracking-widest px-1">Registered Email (Verified)</label>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-600 block">Registered Email (Verified)</label>
                 <div className="relative">
-                  <div className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-400">
-                    <Mail size={20} />
-                  </div>
-                  <div className="pl-14 pr-4 py-4 bg-[#F5F7FA] border border-transparent rounded-2xl font-bold text-slate-400 truncate">
+                  <AtSign size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <div className="pl-11 pr-10 py-3 bg-[#F8F9FC] border border-[#E5E7F0] rounded-xl font-medium text-sm text-slate-600 truncate">
                     {profile?.email}
                   </div>
-                  <div className="absolute right-4 top-1/2 -translate-y-1/2">
-                    <Shield size={16} className="text-brand-green" />
-                  </div>
+                  <ShieldCheck size={16} className="absolute right-4 top-1/2 -translate-y-1/2 text-[#0D9488]" />
                 </div>
               </div>
 
-              {/* Unique ID */}
-              <div className="space-y-3 opacity-60">
-                <label className="text-xs font-bold text-slate-400 uppercase tracking-widest px-1">Internal Reference (UID)</label>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-600 block">Internal Reference (UID)</label>
                 <div className="relative">
-                  <div className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-400">
-                    <Fingerprint size={20} />
-                  </div>
-                  <div className="pl-14 pr-4 py-4 bg-[#F5F7FA] border border-transparent rounded-2xl font-mono text-xs text-slate-400 truncate">
+                  <Fingerprint size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <div className="pl-11 pr-4 py-3 bg-[#F8F9FC] border border-[#E5E7F0] rounded-xl font-mono text-xs text-slate-500 truncate">
                     {profile?.uid}
                   </div>
                 </div>
               </div>
 
               {message.text && (
-                <motion.div 
-                  initial={{ opacity: 0, x: -10 }}
-                  animate={{ opacity: 1, x: 0 }}
+                <div
                   className={cn(
-                    "p-4 rounded-2xl text-sm font-bold flex items-center gap-3",
-                    message.type === 'success' ? "bg-brand-green/10 text-brand-green border border-brand-green/20" : "bg-red-50 text-red-600 border border-red-100"
+                    "p-3.5 rounded-xl text-xs font-semibold flex items-center gap-2 border",
+                    message.type === 'success'
+                      ? "bg-[#E6FAF7] text-[#0F766E] border-[#99F6E4]"
+                      : "bg-red-50 text-red-600 border-red-200"
                   )}
                 >
-                  <AlertCircle size={18} />
-                  {message.text}
-                </motion.div>
+                  <AlertCircle size={16} />
+                  <span>{message.text}</span>
+                </div>
               )}
             </form>
-          </div>
+          </section>
 
-          <div className="bg-brand-blue p-8 rounded-[2.5rem] text-white flex flex-col md:flex-row items-center gap-6 shadow-xl shadow-brand-blue/10 border border-white/5">
-            <div className="w-16 h-16 bg-white/10 rounded-2xl flex items-center justify-center text-brand-gold">
-              <Calendar size={32} />
+          <section className="brand-gradient-surface p-6 rounded-3xl text-white flex flex-col sm:flex-row items-center gap-4 border border-white/10 soft-shadow">
+            <div className="w-12 h-12 bg-white/10 border border-white/10 rounded-xl flex items-center justify-center text-[#5EEAD4] shrink-0">
+              <CalendarDays size={24} />
             </div>
-            <div className="text-center md:text-left space-y-1">
-              <h4 className="text-xl font-bold font-poppins">Secure Verification</h4>
-              <p className="text-slate-300 text-sm font-medium">To change your registered email, please contact our administrative support for manual KYC verification.</p>
+            <div className="text-center sm:text-left space-y-1">
+              <h3 className="text-base font-display font-bold">Secure Verification</h3>
+              <p className="text-slate-300 text-xs sm:text-sm leading-relaxed">
+                To update your registered email, please submit a support ticket from your dashboard for manual verification.
+              </p>
             </div>
-          </div>
-        </motion.div>
+          </section>
+        </div>
       </div>
     </div>
   );
